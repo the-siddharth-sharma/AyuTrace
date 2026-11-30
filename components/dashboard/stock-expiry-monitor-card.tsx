@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
 import { PieChart, Pie, Cell, ResponsiveContainer } from "recharts";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -34,8 +34,13 @@ export function StockExpiryMonitorCard({
   totalBatches: fallbackTotalBatches = 11,
   totalUnits: fallbackTotalUnits = 708,
 }: StockExpiryMonitorCardProps) {
+  const [isMounted, setIsMounted] = useState(false);
   const totalBatches = monitorData?.totalBatches ?? (monitorData as any)?.totalLots ?? fallbackTotalBatches;
   const totalUnits = monitorData?.totalUnits ?? fallbackTotalUnits;
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
 
   const chartData = useMemo(() => {
     if (monitorData?.breakdown && monitorData.breakdown.length > 0) {
@@ -129,25 +134,29 @@ export function StockExpiryMonitorCard({
         <div className="flex items-center gap-3">
           {/* Donut Chart with Center Total Lots (MedCounter style) */}
           <div className="relative h-28 w-28 shrink-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={chartData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={36}
-                  outerRadius={50}
-                  paddingAngle={3}
-                  dataKey="value"
-                  stroke="#FFFFFF"
-                  strokeWidth={2}
-                >
-                  {chartData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-              </PieChart>
-            </ResponsiveContainer>
+            {isMounted ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={chartData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={36}
+                    outerRadius={50}
+                    paddingAngle={3}
+                    dataKey="value"
+                    stroke="#FFFFFF"
+                    strokeWidth={2}
+                  >
+                    {chartData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full w-full rounded-full border-4 border-stone-100 animate-pulse" />
+            )}
             {/* Center Text in Donut: Active Batches / Lots */}
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
               <span className="text-base font-bold text-stone-900 leading-none">

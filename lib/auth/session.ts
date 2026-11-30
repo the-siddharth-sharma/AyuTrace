@@ -169,20 +169,22 @@ export async function createSession(
   // Persist session to PostgreSQL synchronously if database is connected.
   // If the database is temporarily unreachable or undergoing credential rotation,
   // the in-memory cache and signed cookie ensure the clinician's login remains seamless.
-  try {
-    await prisma.session.create({
+  // Persist session to PostgreSQL asynchronously if database is connected.
+  // The signed token and in-memory cache provide complete zero-latency authentication.
+  prisma.session
+    .create({
       data: {
         token,
         userId,
         expiresAt,
       },
+    })
+    .catch((err: any) => {
+      console.warn(
+        "[Session Warning] Database session persist skipped (offline/unreachable):",
+        err?.message
+      );
     });
-  } catch (err: any) {
-    console.warn(
-      "[Session Warning] Could not persist session to PostgreSQL database, relying on authenticated cookie & RAM cache:",
-      err?.message
-    );
-  }
 
   return token;
 }

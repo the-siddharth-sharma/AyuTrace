@@ -230,6 +230,22 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     uncertaintyWarnings: "Antihistamine OTC blister pack confirmed.",
     rawConfidence: "high",
   },
+  {
+    medicineName: "Doxofylline Tablets IP",
+    genericName: "Doxofylline IP",
+    brand: "DOXOLIN",
+    strength: "400 mg",
+    dosageForm: "Tablet",
+    manufacturer: "Zydus Healthcare Ltd. (German Remedies)",
+    batchNumber: "I900139",
+    manufacturingDateText: "01/2019",
+    expiryDateText: "12/2020",
+    packSize: "Strip of 10 Tablets",
+    storageInstructions: "Store below 30°C in dry place. Protect from light.",
+    scheduleType: "Schedule H",
+    uncertaintyWarnings: "Statutory Expiry Alert: Lot expired December 2020. Automatic quarantine required.",
+    rawConfidence: "high",
+  },
 ];
 
 /**
