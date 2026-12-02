@@ -42,7 +42,7 @@ export async function GET() {
           ...settings,
           geminiApiKey: settings.geminiApiKey ? "••••••••••••••••" : "",
           isGemmaConfigured: isConfigured,
-          configuredModel: process.env.GEMMA_MODEL || "gemini-3.1-flash-lite",
+          configuredModel: "AyuTrace Vision OCR",
           facilities,
         };
       }, 1500);
@@ -112,7 +112,7 @@ export async function PUT(request: Request) {
         ...updated,
         geminiApiKey: updated.geminiApiKey ? "••••••••••••••••" : "",
         isGemmaConfigured: isConfigured,
-        configuredModel: process.env.GEMMA_MODEL || "gemini-3.1-flash-lite",
+        configuredModel: "AyuTrace Vision OCR",
       };
     } catch (dbErr: any) {
       console.warn("PUT /api/settings updating resilient store:", dbErr?.message);

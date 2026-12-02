@@ -379,11 +379,11 @@ export async function analyzeMedicinePackageWithGemma(
         ...simulateMedicinePackageScan(hint),
         rawConfidence: "low",
         uncertaintyWarnings:
-          "Live AI vision key not configured in server environment (GEMINI_API_KEY). Showing offline catalog preview — enter label values manually.",
+          "Live AI vision service is not configured. Showing offline catalog preview — enter label values manually.",
       },
       isLive: false,
       modelUsed: "offline-clinical-preview",
-      fallbackReason: "Missing GEMINI_API_KEY in server environment variables.",
+      fallbackReason: "AI vision service is not configured on the server.",
     };
   }
 
@@ -494,10 +494,10 @@ export async function analyzeMedicinePackageWithGemma(
     result: {
       ...fallback,
       rawConfidence: "low",
-      uncertaintyWarnings: `Live AI OCR unavailable (${lastErrorMsg}). Showing calibrated sample — verify label manually.`,
+      uncertaintyWarnings: "Live cloud OCR temporarily unavailable. Showing offline preview — verify label manually.",
     },
     isLive: false,
     modelUsed: "offline-clinical-preview",
-    fallbackReason: lastErrorMsg,
+    fallbackReason: "Live cloud OCR temporarily unavailable. Please verify label details manually.",
   };
 }

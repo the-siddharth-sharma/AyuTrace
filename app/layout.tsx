@@ -21,7 +21,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "AyuTrace — Every Dose Deserves Care.",
   description:
-    "Intelligent medicine tracking, lot traceability & statutory expiry compliance for healthcare facilities, powered by Google Gemma 4.",
+    "Intelligent medicine tracking, lot traceability & statutory expiry compliance for healthcare facilities.",
   icons: {
     icon: [
       { url: "/icon.png", type: "image/png" },

@@ -1050,7 +1050,7 @@ export function getStoredSettings() {
     ...settings,
     geminiApiKey: settings.geminiApiKey ? "••••••••••••••••" : "",
     isGemmaConfigured: hasEnvKey || hasDbKey,
-    configuredModel: process.env.GEMMA_MODEL || "gemini-3.1-flash-lite",
+    configuredModel: "AyuTrace Vision OCR",
     facilities,
   };
 }

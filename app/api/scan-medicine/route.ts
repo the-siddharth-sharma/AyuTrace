@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       if (body.apiKey) clientApiKey = body.apiKey.trim();
     }
 
-    const { result, isLive, modelUsed, fallbackReason } = await analyzeMedicinePackageWithGemma(
+    const { result, isLive, fallbackReason } = await analyzeMedicinePackageWithGemma(
       base64Image,
       mimeType,
       clientApiKey,
@@ -76,11 +76,10 @@ export async function POST(request: Request) {
         success: true,
         data: result,
         isLive,
-        modelUsed,
         fallbackReason: fallbackReason || null,
         notice: isLive
-          ? `Live vision (${modelUsed}) extracted label details. Mandatory pharmacist verification required.`
-          : `Live vision unavailable (${fallbackReason || "no API key"}). Showing offline preview — verify fields manually.`,
+          ? "Live vision extracted label details. Mandatory pharmacist verification required."
+          : "Live vision temporarily unavailable. Showing offline preview — verify fields manually.",
       },
       {
         headers: {
@@ -93,7 +92,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: false,
-        error: error.message || "Gemma 4 vision analysis encountered an error.",
+        error: "AI vision analysis encountered an error.",
       },
       { status: 500 }
     );

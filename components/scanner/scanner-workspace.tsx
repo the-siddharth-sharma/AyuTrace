@@ -52,7 +52,6 @@ const INITIAL_FORM_DATA = {
 
 interface ScanMeta {
   isLive: boolean;
-  modelUsed: string;
   notice?: string;
   fallbackReason?: string | null;
 }
@@ -270,7 +269,6 @@ export function ScannerWorkspace() {
       setExtractedData(data);
       setScanMeta({
         isLive: Boolean(result.isLive),
-        modelUsed: result.modelUsed || "unknown",
         notice: result.notice,
         fallbackReason: result.fallbackReason || null,
       });
@@ -666,8 +664,8 @@ export function ScannerWorkspace() {
                       {!scanMeta.isLive
                         ? "Offline Fallback"
                         : extractedData.rawConfidence === "high"
-                        ? `Live OCR (${scanMeta.modelUsed})`
-                        : `Partial OCR (${scanMeta.modelUsed})`}
+                        ? "Live OCR"
+                        : "Partial OCR"}
                     </Badge>
                   )}
                 </div>

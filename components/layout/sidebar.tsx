@@ -72,7 +72,7 @@ export function Sidebar({ alertCount = 0 }: SidebarProps) {
           name: "AI Scanner",
           href: "/scanner",
           icon: ScanLine,
-          badge: "Gemini",
+          badge: "OCR",
         },
         {
           name: "Inventory",
