@@ -104,6 +104,13 @@ export async function GET(request: Request) {
           b.batchNumber.toLowerCase().includes(search)
       );
     }
+    if (facilityId !== "all") {
+      stored = stored.filter((b) =>
+        b.balances.some(
+          (bal) => bal.location?.facilityId === facilityId || bal.facilityId === facilityId
+        )
+      );
+    }
     if (status !== "all") {
       stored = stored.filter((b) => b.status === status);
     }

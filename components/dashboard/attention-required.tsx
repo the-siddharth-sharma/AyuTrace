@@ -118,7 +118,8 @@ export function AttentionRequired({ items }: AttentionRequiredProps) {
                           <span>•</span>
                           <span className="flex items-center gap-1">
                             <MapPin className="h-3 w-3 text-slate-400" />
-                            {primaryLocation.facility.name} — {primaryLocation.name}
+                            {primaryLocation.facility?.name || "Clinical Facility"} —{" "}
+                            {primaryLocation.name || "Primary Storage"}
                           </span>
                         </>
                       )}

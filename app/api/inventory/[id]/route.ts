@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma, withDbTimeout } from "@/lib/db/prisma";
 import { evaluateMedicineExpiry, parseMedicineExpiryDate } from "@/lib/inventory/dates";
-import { getStoredBatchById, deleteStoredBatch } from "@/lib/inventory/store";
+import {
+  getStoredBatchById,
+  deleteStoredBatch,
+  updateStoredBatch,
+} from "@/lib/inventory/store";
 import { invalidateCache } from "@/lib/cache/api-cache";
 
 export async function GET(
@@ -86,9 +90,41 @@ export async function PUT(
       }
     }
 
-    const updated = await prisma.medicineBatch.update({
-      where: { id },
-      data: {
+    let updated;
+    try {
+      updated = await withDbTimeout(
+        async (db) =>
+          db.medicineBatch.update({
+            where: { id },
+            data: {
+              batchNumber: body.batchNumber,
+              manufacturingDateText: body.manufacturingDateText,
+              expiryDateText: body.expiryDateText,
+              normalizedExpiryDate,
+              datePrecision,
+              status: body.status,
+              verifiedByStaff: body.verifiedByStaff ?? true,
+              verifiedBy: body.verifiedBy || "Staff Pharmacist",
+              notes: body.notes,
+              medicine: {
+                update: {
+                  genericName: body.genericName,
+                  manufacturer: body.manufacturer,
+                  category: body.category,
+                  dosageForm: body.dosageForm,
+                  strength: body.strength,
+                  storageInstructions: body.storageInstructions,
+                },
+              },
+            },
+            include: {
+              medicine: true,
+            },
+          }),
+        1500
+      );
+    } catch {
+      updated = updateStoredBatch(id, {
         batchNumber: body.batchNumber,
         manufacturingDateText: body.manufacturingDateText,
         expiryDateText: body.expiryDateText,
@@ -98,22 +134,19 @@ export async function PUT(
         verifiedByStaff: body.verifiedByStaff ?? true,
         verifiedBy: body.verifiedBy || "Staff Pharmacist",
         notes: body.notes,
-        medicine: {
-          update: {
-            genericName: body.genericName,
-            manufacturer: body.manufacturer,
-            category: body.category,
-            dosageForm: body.dosageForm,
-            strength: body.strength,
-            storageInstructions: body.storageInstructions,
-          },
-        },
-      },
-      include: {
-        medicine: true,
-      },
-    });
+        genericName: body.genericName,
+        manufacturer: body.manufacturer,
+        category: body.category,
+        dosageForm: body.dosageForm,
+        strength: body.strength,
+        storageInstructions: body.storageInstructions,
+      });
+      if (!updated) {
+        return NextResponse.json({ success: false, error: "Batch not found" }, { status: 404 });
+      }
+    }
 
+    invalidateCache();
     return NextResponse.json({ success: true, data: updated });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 400 });
@@ -127,27 +160,40 @@ export async function DELETE(
   try {
     const { id } = await params;
     try {
-      const existing = await prisma.medicineBatch.findUnique({
-        where: { id },
-      });
+      const existing = await withDbTimeout(
+        async (db) =>
+          db.medicineBatch.findUnique({
+            where: { id },
+          }),
+        1500
+      );
 
       if (!existing) {
-        // Check local store
         const deletedFromStore = deleteStoredBatch(id);
         if (deletedFromStore) {
           invalidateCache();
-          return NextResponse.json({ success: true, message: "Medicine batch record archived/deleted from store" });
+          return NextResponse.json({
+            success: true,
+            message: "Medicine batch record archived/deleted from store",
+          });
         }
         return NextResponse.json({ success: false, error: "Batch not found" }, { status: 404 });
       }
 
-      await prisma.medicineBatch.delete({
-        where: { id },
-      });
+      await withDbTimeout(
+        async (db) =>
+          db.medicineBatch.delete({
+            where: { id },
+          }),
+        1500
+      );
     } catch (dbErr: any) {
       const deletedFromStore = deleteStoredBatch(id);
       if (!deletedFromStore) {
-        return NextResponse.json({ success: false, error: "Batch not found or already deleted" }, { status: 404 });
+        return NextResponse.json(
+          { success: false, error: "Batch not found or already deleted" },
+          { status: 404 }
+        );
       }
     }
 

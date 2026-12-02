@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Bell,
@@ -29,12 +29,18 @@ export function Navbar({
 }: NavbarProps) {
   const { user } = useAuth();
   const { facilities } = useFacilities();
+  const safeFacilities = Array.isArray(facilities) ? facilities : [];
+  const [formattedDate, setFormattedDate] = useState("Clinical Date");
 
-  const formattedDate = new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  }).format(new Date());
+  useEffect(() => {
+    setFormattedDate(
+      new Intl.DateTimeFormat("en-US", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      }).format(new Date())
+    );
+  }, []);
 
   return (
     <header className="sticky top-0 z-30 flex h-14 w-full items-center justify-between border-b border-[#EDE8DF] bg-[#F8F7F4]/95 px-5 sm:px-7 backdrop-blur-xs">
@@ -51,7 +57,7 @@ export function Navbar({
       {/* Right Controls */}
       <div className="flex items-center gap-2.5">
         {/* Facility Selector */}
-        {facilities.length > 0 && onFacilityChange && (
+        {safeFacilities.length > 0 && onFacilityChange && (
           <div className="flex items-center gap-1.5 rounded-xl border border-[#EDE8DF] bg-white px-2.5 py-1 shadow-2xs">
             <Building2 className="h-3.5 w-3.5 text-[#00594C] shrink-0" />
             <select
@@ -59,8 +65,8 @@ export function Navbar({
               onChange={(e) => onFacilityChange(e.target.value)}
               className="bg-transparent text-xs font-semibold text-stone-800 outline-none cursor-pointer pr-1"
             >
-              <option value="all">All Facilities ({facilities.length})</option>
-              {facilities.map((f) => (
+              <option value="all">All Facilities ({safeFacilities.length})</option>
+              {safeFacilities.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
                 </option>

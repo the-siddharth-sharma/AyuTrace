@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import {
   BarChart,
   Bar,
@@ -23,9 +23,14 @@ import { cn } from "@/lib/utils";
 
 export function AnalyticsView() {
   const { stats, isLoading } = useStats();
+  const [isMounted, setIsMounted] = useState(false);
   const [timelineMode, setTimelineMode] = useState<"monthly" | "milestones">("monthly");
   const [chartType, setChartType] = useState<"area" | "bar">("area");
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
 
   const facilityData = stats?.inventoryByFacility || [];
   const categoryData = stats?.quantityByCategory || [];
@@ -90,7 +95,7 @@ export function AnalyticsView() {
             </CardDescription>
           </CardHeader>
           <CardContent className="h-72">
-            {facilityData.length > 0 ? (
+            {isMounted && facilityData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={facilityData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
                   <XAxis
@@ -140,7 +145,7 @@ export function AnalyticsView() {
             </CardDescription>
           </CardHeader>
           <CardContent className="h-72">
-            {dosageData.length > 0 ? (
+            {isMounted && dosageData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={dosageData} layout="vertical" margin={{ top: 10, right: 20, left: 20, bottom: 10 }}>
                   <XAxis type="number" tick={{ fontSize: 11, fill: "#64748b" }} />
@@ -247,7 +252,7 @@ export function AnalyticsView() {
           </CardHeader>
 
           <CardContent className="pt-4">
-            {activeTimeline.length > 0 ? (
+            {isMounted && activeTimeline.length > 0 ? (
               <div className="space-y-4">
                 <div className="h-60 w-full">
                   <ResponsiveContainer width="100%" height="100%">

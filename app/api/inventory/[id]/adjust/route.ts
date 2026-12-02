@@ -78,6 +78,21 @@ export async function POST(
     };
 
     let result;
+    const applyStoreAdjust = () => {
+      const adjResult = adjustStoredBatchQuantity(
+        id,
+        validated.quantityChange,
+        validated.reason,
+        validated.notes,
+        `${user.name} (${user.role})`,
+        validated.locationId
+      );
+      if (!adjResult.success) {
+        throw new Error(adjResult.error || "Failed to adjust stock balance");
+      }
+      return adjResult;
+    };
+
     try {
       result = await withDbTimeout(
         async (db) => db.$transaction(async (tx) => executeAdjust(tx), { timeout: 4000 }),
@@ -85,20 +100,14 @@ export async function POST(
       );
     } catch (txError: any) {
       if (txError?.code === "P2028" || txError?.message?.includes("Transaction")) {
-        result = await executeAdjust(prisma);
+        try {
+          result = await withDbTimeout(async (db) => executeAdjust(db), 2000);
+        } catch {
+          result = applyStoreAdjust();
+        }
       } else {
         console.warn("Prisma stock adjustment failed, updating local inventory store:", txError?.message);
-        const adjResult = adjustStoredBatchQuantity(
-          id,
-          validated.quantityChange,
-          validated.reason,
-          validated.notes,
-          `${user.name} (${user.role})`
-        );
-        if (!adjResult.success) {
-          throw new Error(adjResult.error || "Failed to adjust stock balance");
-        }
-        result = adjResult;
+        result = applyStoreAdjust();
       }
     }
 

@@ -126,11 +126,16 @@ export function StockAdjustModal({
             onChange={(e) => setSelectedLocationId(e.target.value)}
             className="mt-1 text-xs"
           >
-            {batch.balances.map((b) => (
-              <option key={b.locationId} value={b.locationId}>
-                {b.location.facility.name} — {b.location.name} (Stock: {b.quantity})
-              </option>
-            ))}
+            {(batch.balances || []).map((b: any, idx: number) => {
+              const facName =
+                b?.location?.facility?.name || b?.facilityName || "Clinical Facility";
+              const locName = b?.location?.name || b?.locationName || "Dispensary";
+              return (
+                <option key={b?.locationId || `loc-${idx}`} value={b?.locationId || ""}>
+                  {facName} — {locName} (Stock: {b?.quantity ?? 0})
+                </option>
+              );
+            })}
           </Select>
         </div>
 

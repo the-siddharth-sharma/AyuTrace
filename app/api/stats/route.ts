@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { prisma, withDbTimeout } from "@/lib/db/prisma";
 import { evaluateMedicineExpiry } from "@/lib/inventory/dates";
 import { fetchWithCache } from "@/lib/cache/api-cache";
-import { getAllStoredBatches, getStoredMovements } from "@/lib/inventory/store";
+import {
+  getAllStoredBatches,
+  getStoredMovements,
+  getStoredFacilitiesWithBalances,
+} from "@/lib/inventory/store";
 
 export const dynamic = "force-dynamic";
 
@@ -548,7 +552,7 @@ export async function GET(request: Request) {
               total += bal.quantity;
             });
           });
-          return { name: f.name, type: f.type, units: total };
+          return { name: f.name, facility: f.name, type: f.type, units: total };
         });
 
         return buildClinicalStats(batches, movements, facilities.length, inventoryByFacility);
@@ -561,12 +565,29 @@ export async function GET(request: Request) {
     );
   } catch (error: any) {
     console.warn("GET /api/stats dynamic computation from resilient inventory store:", error?.message);
-    const storedBatches = getAllStoredBatches();
+    let storedBatches = getAllStoredBatches();
+    if (facilityId !== "all") {
+      storedBatches = storedBatches.filter((b) =>
+        b.balances.some(
+          (bal) => bal.location?.facilityId === facilityId || bal.facilityId === facilityId
+        )
+      );
+    }
     const storedMovements = getStoredMovements(12);
-    const data = buildClinicalStats(storedBatches, storedMovements, 2, [
-      { name: "AyuTrace Community Clinic", type: "clinic", units: 750 },
-      { name: "Apex Central Hospital", type: "hospital", units: 200 },
-    ]);
+    const storedFacilities = getStoredFacilitiesWithBalances();
+    const inventoryByFacility = storedFacilities.map((f) => ({
+      name: f.name,
+      facility: f.name,
+      type: f.type,
+      units: f.totalStockUnits,
+    }));
+
+    const data = buildClinicalStats(
+      storedBatches,
+      storedMovements,
+      storedFacilities.length,
+      inventoryByFacility
+    );
 
     return NextResponse.json(
       { success: true, data },

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -33,7 +33,13 @@ interface RecentActivityCardProps {
 }
 
 export function RecentActivityCard({ movements = [] }: RecentActivityCardProps) {
-  // If empty, supply representative recent events
+  const [isMounted, setIsMounted] = useState(false);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
+
+  // Deterministic SSR-safe fallback events if empty
   const displayMovements = Array.isArray(movements) && movements.length > 0 ? movements.slice(0, 5) : [
     {
       id: "1",
@@ -42,7 +48,7 @@ export function RecentActivityCard({ movements = [] }: RecentActivityCardProps) 
       reason: "Initial clinical intake verified",
       notes: null,
       performedBy: "Pharmacist Sharma",
-      createdAt: new Date(Date.now() - 15 * 60000).toISOString(),
+      createdAt: "2026-11-30T10:15:00.000Z",
       batch: {
         batchNumber: "LOT-MET-2026-A",
         medicine: { name: "Metformin Hydrochloride IP", strength: "500 mg" },
@@ -55,7 +61,7 @@ export function RecentActivityCard({ movements = [] }: RecentActivityCardProps) 
       reason: "Patient prescription order",
       notes: null,
       performedBy: "Staff Pharmacist",
-      createdAt: new Date(Date.now() - 45 * 60000).toISOString(),
+      createdAt: "2026-11-30T09:45:00.000Z",
       batch: {
         batchNumber: "LOT-AUG-2027",
         medicine: { name: "Augmentin 625 Duo", strength: "625 mg" },
@@ -68,7 +74,7 @@ export function RecentActivityCard({ movements = [] }: RecentActivityCardProps) 
       reason: "Transfer to Emergency Ward",
       notes: null,
       performedBy: "Nurse Coordinator",
-      createdAt: new Date(Date.now() - 120 * 60000).toISOString(),
+      createdAt: "2026-11-30T08:30:00.000Z",
       batch: {
         batchNumber: "LOT-PAR-2026",
         medicine: { name: "Paracip 500", strength: "500 mg" },
@@ -76,7 +82,8 @@ export function RecentActivityCard({ movements = [] }: RecentActivityCardProps) 
     },
   ];
 
-  const formatTime = (iso: string) => {
+  const formatTime = (iso?: string) => {
+    if (!isMounted || !iso) return "Verified";
     try {
       const d = new Date(iso);
       return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
@@ -139,7 +146,7 @@ export function RecentActivityCard({ movements = [] }: RecentActivityCardProps) 
                   </span>
                 </div>
                 <p className="text-[11px] font-medium text-stone-600 truncate mt-0.5">
-                  #{batchNumber} • {medName} • {formatTime(m?.createdAt || new Date().toISOString())}
+                  #{batchNumber} • {medName} • {formatTime(m?.createdAt)}
                 </p>
               </div>
 

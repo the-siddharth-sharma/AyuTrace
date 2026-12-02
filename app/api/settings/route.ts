@@ -1,46 +1,52 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db/prisma";
+import { withDbTimeout } from "@/lib/db/prisma";
 import { AppSettingsSchema } from "@/lib/validations/medicine";
-import { isGemmaConfigured } from "@/lib/ai/gemma";
 import { fetchWithCache, invalidateCache } from "@/lib/cache/api-cache";
 import { getCurrentUser } from "@/lib/auth/session";
+import { getStoredSettings, updateStoredSettings } from "@/lib/inventory/store";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
     const data = await fetchWithCache("settings:default", 60, async () => {
-      let settings = await prisma.appSettings.findUnique({
-        where: { id: "default" },
-      });
-
-      if (!settings) {
-        settings = await prisma.appSettings.create({
-          data: {
-            id: "default",
-            orgName: "AyuTrace Health Network",
-            nearExpiryThresholdDays: 90,
-            criticalExpiryThresholdDays: 30,
-            urgentExpiryThresholdDays: 7,
-            dateFormat: "DD/MM/YYYY",
-          },
+      return await withDbTimeout(async (db) => {
+        let settings = await db.appSettings.findUnique({
+          where: { id: "default" },
         });
-      }
 
-      const facilities = await prisma.facility.findMany({
-        select: { id: true, name: true, type: true },
-        orderBy: { name: "asc" },
-      });
+        if (!settings) {
+          settings = await db.appSettings.create({
+            data: {
+              id: "default",
+              orgName: "AyuTrace Health Network",
+              nearExpiryThresholdDays: 90,
+              criticalExpiryThresholdDays: 30,
+              urgentExpiryThresholdDays: 7,
+              dateFormat: "DD/MM/YYYY",
+            },
+          });
+        }
 
-      const hasEnvKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== "");
-      const hasDbKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim() !== "");
-      const isConfigured = hasEnvKey || hasDbKey;
+        const facilities = await db.facility.findMany({
+          select: { id: true, name: true, type: true },
+          orderBy: { name: "asc" },
+        });
 
-      return {
-        ...settings,
-        geminiApiKey: settings.geminiApiKey ? "••••••••••••••••" : "",
-        isGemmaConfigured: isConfigured,
-        configuredModel: process.env.GEMMA_MODEL || "gemini-3.5-flash-lite",
-        facilities,
-      };
+        const hasEnvKey = Boolean(
+          process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== ""
+        );
+        const hasDbKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim() !== "");
+        const isConfigured = hasEnvKey || hasDbKey;
+
+        return {
+          ...settings,
+          geminiApiKey: settings.geminiApiKey ? "••••••••••••••••" : "",
+          isGemmaConfigured: isConfigured,
+          configuredModel: process.env.GEMMA_MODEL || "gemini-3.5-flash-lite",
+          facilities,
+        };
+      }, 1500);
     });
 
     return NextResponse.json({
@@ -48,7 +54,11 @@ export async function GET() {
       data,
     });
   } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    console.warn("GET /api/settings falling back to resilient store:", error?.message);
+    return NextResponse.json({
+      success: true,
+      data: getStoredSettings(),
+    });
   }
 }
 
@@ -78,29 +88,43 @@ export async function PUT(request: Request) {
       updateData.geminiApiKey = validated.geminiApiKey.trim() || null;
     }
 
-    const updated = await prisma.appSettings.upsert({
-      where: { id: "default" },
-      update: updateData,
-      create: {
-        id: "default",
-        ...updateData,
-      },
-    });
+    let responseData;
+    try {
+      const updated = await withDbTimeout(
+        async (db) =>
+          db.appSettings.upsert({
+            where: { id: "default" },
+            update: updateData,
+            create: {
+              id: "default",
+              ...updateData,
+            },
+          }),
+        1500
+      );
 
-    invalidateCache("settings");
+      invalidateCache("settings");
 
-    const hasEnvKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== "");
-    const hasDbKey = Boolean(updated.geminiApiKey && updated.geminiApiKey.trim() !== "");
-    const isConfigured = hasEnvKey || hasDbKey;
+      const hasEnvKey = Boolean(
+        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== ""
+      );
+      const hasDbKey = Boolean(updated.geminiApiKey && updated.geminiApiKey.trim() !== "");
+      const isConfigured = hasEnvKey || hasDbKey;
 
-    return NextResponse.json({
-      success: true,
-      data: {
+      responseData = {
         ...updated,
         geminiApiKey: updated.geminiApiKey ? "••••••••••••••••" : "",
         isGemmaConfigured: isConfigured,
         configuredModel: process.env.GEMMA_MODEL || "gemini-3.5-flash-lite",
-      },
+      };
+    } catch (dbErr: any) {
+      console.warn("PUT /api/settings updating resilient store:", dbErr?.message);
+      responseData = updateStoredSettings(updateData);
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: responseData,
     });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 400 });

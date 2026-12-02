@@ -137,15 +137,20 @@ export function BatchDetailsModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {data.balances?.map((b: any) => (
-                    <tr key={b.id}>
-                      <td className="p-2 font-medium text-slate-900">{b.location.facility.name}</td>
-                      <td className="p-2 text-slate-600">{b.location.name}</td>
-                      <td className="p-2 text-right font-mono font-bold text-teal-800">
-                        {b.quantity} units
-                      </td>
-                    </tr>
-                  ))}
+                  {data.balances?.map((b: any, idx: number) => {
+                    const facName =
+                      b?.location?.facility?.name || b?.facilityName || "Clinical Facility";
+                    const locName = b?.location?.name || b?.locationName || "Dispensary";
+                    return (
+                      <tr key={b?.id || b?.locationId || `det-${idx}`}>
+                        <td className="p-2 font-medium text-slate-900">{facName}</td>
+                        <td className="p-2 text-slate-600">{locName}</td>
+                        <td className="p-2 text-right font-mono font-bold text-teal-800">
+                          {b?.quantity ?? 0} units
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

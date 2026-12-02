@@ -205,11 +205,19 @@ export function TransfersView() {
                       onChange={(e) => setSourceLocationId(e.target.value)}
                       className="mt-1 text-xs font-medium"
                     >
-                      {selectedBatch?.balances?.map((bal: any) => (
-                        <option key={bal.locationId} value={bal.locationId}>
-                          {bal.location.facility.name} — {bal.location.name} ({bal.quantity} available)
-                        </option>
-                      ))}
+                      {(selectedBatch?.balances || []).map((bal: any, idx: number) => {
+                        const facName =
+                          bal?.location?.facility?.name || bal?.facilityName || "Clinical Facility";
+                        const locName = bal?.location?.name || bal?.locationName || "Storage";
+                        return (
+                          <option
+                            key={bal?.locationId || bal?.id || `src-${idx}`}
+                            value={bal?.locationId || ""}
+                          >
+                            {facName} — {locName} ({bal?.quantity ?? 0} available)
+                          </option>
+                        );
+                      })}
                     </Select>
                     <p className="mt-1 text-[11px] text-teal-800 font-semibold">
                       Available to transfer: {availableAtSource} units
@@ -360,8 +368,8 @@ export function TransfersView() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {transfers.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/70">
+                  {transfers.map((t: any, idx: number) => (
+                    <tr key={t.id || `tr-${idx}`} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 text-slate-500">
                         {new Intl.DateTimeFormat("en-US", {
                           dateStyle: "short",
@@ -369,21 +377,23 @@ export function TransfersView() {
                         }).format(new Date(t.createdAt))}
                       </td>
                       <td className="py-2.5 px-3 font-bold text-slate-900">
-                        {t.batch.medicine.name}
-                        {t.batch.medicine.strength && (
+                        {t.batch?.medicine?.name || t.medicineName || "Clinical Medicine"}
+                        {t.batch?.medicine?.strength && (
                           <span className="text-[10px] text-slate-400 ml-1">
                             ({t.batch.medicine.strength})
                           </span>
                         )}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-700">
-                        {t.batch.batchNumber}
+                        {t.batch?.batchNumber || t.batchNumber || "LOT"}
                       </td>
                       <td className="py-2.5 px-3">
-                        <span className="text-slate-600">{t.sourceLocation?.name || "Stockroom"}</span>
+                        <span className="text-slate-600">
+                          {t.sourceLocation?.name || t.sourceFacilityName || "Stockroom"}
+                        </span>
                         <span className="text-slate-400 mx-1.5">→</span>
                         <span className="font-semibold text-slate-900">
-                          {t.destinationLocation?.name || "Dispensary"}
+                          {t.destinationLocation?.name || t.destinationFacilityName || "Dispensary"}
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-teal-800">

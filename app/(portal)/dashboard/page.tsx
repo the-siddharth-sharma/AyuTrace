@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ScanLine,
@@ -24,21 +24,29 @@ import { useAuth } from "@/lib/auth/auth-context";
 export default function DashboardPage() {
   const { user } = useAuth();
   const { stats, isValidating, mutate } = useStats();
+  const [greeting, setGreeting] = useState("Welcome");
+  const [formattedDate, setFormattedDate] = useState("Clinical Session");
 
-  const currentHour = new Date().getHours();
-  const greeting =
-    currentHour < 12
-      ? "Good morning"
-      : currentHour < 17
-      ? "Good afternoon"
-      : "Good evening";
+  useEffect(() => {
+    const now = new Date();
+    const currentHour = now.getHours();
+    setGreeting(
+      currentHour < 12
+        ? "Good morning"
+        : currentHour < 17
+        ? "Good afternoon"
+        : "Good evening"
+    );
+    setFormattedDate(
+      new Intl.DateTimeFormat("en-US", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      }).format(now)
+    );
+  }, []);
 
   const targetName = user?.facility?.name || (user?.name ? `${user.name}'s Ward` : "AyuTrace Pharmacy");
-  const formattedDate = new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  }).format(new Date());
 
   const hasUrgentAlerts = Boolean(
     (stats?.expiredBatches && stats.expiredBatches > 0) ||

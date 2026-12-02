@@ -242,16 +242,24 @@ export function InventoryView() {
                     {/* Facilities & Locations */}
                     <td className="py-3 px-4">
                       <div className="space-y-0.5 max-w-[200px]">
-                        {batch.balances.map((b: any) => (
-                          <div key={b.id} className="flex items-center justify-between text-[11px]">
-                            <span className="text-slate-600 truncate">
-                              {b.location.facility.name} — {b.location.name}
-                            </span>
-                            <span className="font-mono font-bold text-slate-800 ml-1">
-                              {b.quantity}
-                            </span>
-                          </div>
-                        ))}
+                        {(batch.balances || []).map((b: any, idx: number) => {
+                          const facName =
+                            b?.location?.facility?.name || b?.facilityName || "Clinical Facility";
+                          const locName = b?.location?.name || b?.locationName || "Dispensary";
+                          return (
+                            <div
+                              key={b?.id || b?.locationId || `bal-${idx}`}
+                              className="flex items-center justify-between text-[11px]"
+                            >
+                              <span className="text-slate-600 truncate">
+                                {facName} — {locName}
+                              </span>
+                              <span className="font-mono font-bold text-slate-800 ml-1">
+                                {b?.quantity ?? 0}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     </td>
 

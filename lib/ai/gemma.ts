@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
-import { prisma } from "@/lib/db/prisma";
+import { withDbTimeout } from "@/lib/db/prisma";
 
 export const ScannedMedicineSchema = z.object({
   medicineName: z.string().optional().nullable(),
@@ -36,15 +36,19 @@ export async function getEffectiveGeminiApiKey(): Promise<string | null> {
     return process.env.GEMINI_API_KEY.trim();
   }
   try {
-    const settings = await prisma.appSettings.findUnique({
-      where: { id: "default" },
-      select: { geminiApiKey: true },
-    });
+    const settings = await withDbTimeout(
+      async (db) =>
+        db.appSettings.findUnique({
+          where: { id: "default" },
+          select: { geminiApiKey: true },
+        }),
+      1000
+    );
     if (settings?.geminiApiKey && settings.geminiApiKey.trim() !== "") {
       return settings.geminiApiKey.trim();
     }
   } catch {
-    // DB query error
+    // DB query error or offline circuit
   }
   return null;
 }
