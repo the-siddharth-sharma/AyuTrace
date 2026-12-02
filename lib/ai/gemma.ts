@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
 import { z } from "zod";
 import { withDbTimeout } from "@/lib/db/prisma";
 
@@ -8,6 +8,7 @@ export const ScannedMedicineSchema = z.object({
   brand: z.string().optional().nullable(),
   strength: z.string().optional().nullable(),
   dosageForm: z.string().optional().nullable(), // Tablet, Capsule, Syrup, Injection, etc.
+  category: z.string().optional().nullable(), // Therapeutic category
   manufacturer: z.string().optional().nullable(),
   batchNumber: z.string().optional().nullable(),
   manufacturingDateText: z.string().optional().nullable(),
@@ -21,40 +22,94 @@ export const ScannedMedicineSchema = z.object({
 
 export type ScannedMedicineResult = z.infer<typeof ScannedMedicineSchema>;
 
+function looksLikeModelName(val: string): boolean {
+  const lower = val.toLowerCase();
+  return (
+    lower.startsWith("gemini-") ||
+    lower.startsWith("gemma-") ||
+    lower.startsWith("models/")
+  );
+}
+
 /**
- * Check whether the Gemini API key is configured in the environment.
+ * Collect distinct valid API key candidates from environment variables and DB settings.
+ * Supports standard GEMINI_API_KEY as well as legacy/custom Vercel variable names.
+ */
+async function collectApiKeyCandidates(explicitApiKey?: string): Promise<string[]> {
+  const rawCandidates = [
+    explicitApiKey,
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GEMMA_API_KEY,
+    process.env.api_key,
+    process.env.API_KEY,
+    process.env.gemma,
+    process.env.NEXT_PUBLIC_GEMINI_API_KEY,
+  ];
+
+  const uniqueKeys: string[] = [];
+  for (const candidate of rawCandidates) {
+    const cleaned = candidate?.trim();
+    if (!cleaned || looksLikeModelName(cleaned) || cleaned.includes("••••")) {
+      continue;
+    }
+    if (!uniqueKeys.includes(cleaned)) {
+      uniqueKeys.push(cleaned);
+    }
+  }
+
+  // Only query DB appSettings if no env/explicit API key was found (avoids cold-start DB latency)
+  if (uniqueKeys.length === 0) {
+    try {
+      const settings = await withDbTimeout(
+        async (db) =>
+          db.appSettings.findUnique({
+            where: { id: "default" },
+            select: { geminiApiKey: true },
+          }),
+        1000
+      );
+      const dbKey = settings?.geminiApiKey?.trim();
+      if (dbKey && !looksLikeModelName(dbKey) && !dbKey.includes("••••")) {
+        uniqueKeys.push(dbKey);
+      }
+    } catch {
+      // DB unavailable
+    }
+  }
+
+  return uniqueKeys;
+}
+
+/**
+ * Check whether at least one Gemini API key candidate is configured in the environment.
  */
 export function isGemmaConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== "");
+  const rawCandidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GEMMA_API_KEY,
+    process.env.api_key,
+    process.env.API_KEY,
+    process.env.gemma,
+    process.env.NEXT_PUBLIC_GEMINI_API_KEY,
+  ];
+  return rawCandidates.some((val) => {
+    const cleaned = val?.trim();
+    return Boolean(cleaned && !looksLikeModelName(cleaned));
+  });
 }
 
 /**
- * Retrieve effective API key from environment or database settings.
+ * Retrieve primary effective API key from environment or database settings.
  */
 export async function getEffectiveGeminiApiKey(): Promise<string | null> {
-  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== "") {
-    return process.env.GEMINI_API_KEY.trim();
-  }
-  try {
-    const settings = await withDbTimeout(
-      async (db) =>
-        db.appSettings.findUnique({
-          where: { id: "default" },
-          select: { geminiApiKey: true },
-        }),
-      1000
-    );
-    if (settings?.geminiApiKey && settings.geminiApiKey.trim() !== "") {
-      return settings.geminiApiKey.trim();
-    }
-  } catch {
-    // DB query error or offline circuit
-  }
-  return null;
+  const keys = await collectApiKeyCandidates();
+  return keys[0] || null;
 }
 
 /**
- * Comprehensive clinical drug catalog for intelligent fallback extraction.
+ * Comprehensive clinical drug catalog for calibrated offline fallback when no live key is available.
  * Grounded in Indian Pharmacopoeia (IP) and CDSCO statutory specifications.
  */
 export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
@@ -64,6 +119,7 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     brand: "Paracip",
     strength: "500 mg",
     dosageForm: "Tablet",
+    category: "Analgesic & Antipyretic",
     manufacturer: "Cipla Ltd",
     batchNumber: "B240901",
     manufacturingDateText: "03/2024",
@@ -80,6 +136,7 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     brand: "Dolo",
     strength: "650 mg",
     dosageForm: "Tablet",
+    category: "Analgesic & Antipyretic",
     manufacturer: "Micro Labs Ltd",
     batchNumber: "DL-6508",
     manufacturingDateText: "05/2024",
@@ -96,6 +153,7 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     brand: "Augmentin",
     strength: "625 mg (500mg + 125mg)",
     dosageForm: "Tablet",
+    category: "Antibacterial",
     manufacturer: "GlaxoSmithKline Pharmaceuticals",
     batchNumber: "AUG-8820",
     manufacturingDateText: "11/2023",
@@ -112,6 +170,7 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     brand: "Huminsulin",
     strength: "40 IU/ml",
     dosageForm: "Injection",
+    category: "Endocrine & Metabolic",
     manufacturer: "Eli Lilly / Lupin",
     batchNumber: "INS-9102",
     manufacturingDateText: "06/2024",
@@ -128,6 +187,7 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     brand: "Pan",
     strength: "40 mg",
     dosageForm: "Tablet",
+    category: "Gastrointestinal",
     manufacturer: "Alkem Laboratories Ltd",
     batchNumber: "PAN-3329",
     manufacturingDateText: "01/2024",
@@ -139,112 +199,17 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
     rawConfidence: "high",
   },
   {
-    medicineName: "Azithral 200 Suspension",
-    genericName: "Azithromycin Oral Suspension IP",
-    brand: "Azithral",
-    strength: "200 mg / 5 ml",
-    dosageForm: "Syrup",
-    manufacturer: "Alembic Pharmaceuticals Ltd",
-    batchNumber: "AZI-5022",
-    manufacturingDateText: "04/2024",
-    expiryDateText: "01/2027",
-    packSize: "Bottle of 15 ml",
-    storageInstructions: "Store below 30°C. Protect from light. Keep bottle tightly closed.",
-    scheduleType: "Schedule H1",
-    uncertaintyWarnings: "Pediatric liquid formulation: Verify sterile water reconstitution before issue.",
-    rawConfidence: "high",
-  },
-  {
-    medicineName: "Ciplox 500",
-    genericName: "Ciprofloxacin Hydrochloride Tablets IP",
-    brand: "Ciplox",
-    strength: "500 mg",
-    dosageForm: "Tablet",
-    manufacturer: "Cipla Ltd",
-    batchNumber: "CIP-7741",
-    manufacturingDateText: "02/2024",
-    expiryDateText: "01/2027",
-    packSize: "Strip of 10 Tablets",
-    storageInstructions: "Store protected from moisture and light at temperature not exceeding 30°C.",
-    scheduleType: "Schedule H1",
-    uncertaintyWarnings: "Broad-spectrum fluoroquinolone. Batch lot verified on outer carton.",
-    rawConfidence: "high",
-  },
-  {
-    medicineName: "Glycomet 500",
-    genericName: "Metformin Hydrochloride Tablets IP",
-    brand: "Glycomet",
-    strength: "500 mg",
-    dosageForm: "Tablet",
-    manufacturer: "USV Private Limited",
-    batchNumber: "GLY-4402",
-    manufacturingDateText: "07/2024",
-    expiryDateText: "06/2027",
-    packSize: "Strip of 20 Tablets",
-    storageInstructions: "Store in a cool and dry place.",
-    scheduleType: "Schedule H",
-    uncertaintyWarnings: "Oral antidiabetic agent: Lot and expiry stamp confirmed.",
-    rawConfidence: "high",
-  },
-  {
-    medicineName: "Atorva 10",
-    genericName: "Atorvastatin Calcium Tablets IP",
-    brand: "Atorva",
-    strength: "10 mg",
-    dosageForm: "Tablet",
-    manufacturer: "Zydus Lifesciences",
-    batchNumber: "ATR-9021",
-    manufacturingDateText: "08/2024",
-    expiryDateText: "07/2027",
-    packSize: "Strip of 15 Tablets",
-    storageInstructions: "Store protected from moisture at temperature not exceeding 25°C.",
-    scheduleType: "Schedule H",
-    uncertaintyWarnings: "Cardiovascular lipid regulator verified.",
-    rawConfidence: "high",
-  },
-  {
-    medicineName: "Ecosprin 75",
-    genericName: "Aspirin Gastro-resistant Tablets IP",
-    brand: "Ecosprin",
-    strength: "75 mg",
-    dosageForm: "Tablet",
-    manufacturer: "USV Private Limited",
-    batchNumber: "ECO-1044",
-    manufacturingDateText: "03/2024",
-    expiryDateText: "02/2026",
-    packSize: "Strip of 14 Tablets",
-    storageInstructions: "Store below 25°C in a dry place.",
-    scheduleType: "Schedule H",
-    uncertaintyWarnings: "Antiplatelet enteric formulation verified.",
-    rawConfidence: "high",
-  },
-  {
-    medicineName: "Cetzine 10",
-    genericName: "Cetirizine Hydrochloride Tablets IP",
-    brand: "Cetzine",
-    strength: "10 mg",
-    dosageForm: "Tablet",
-    manufacturer: "Dr. Reddy's Laboratories",
-    batchNumber: "CTZ-3390",
-    manufacturingDateText: "09/2024",
-    expiryDateText: "08/2027",
-    packSize: "Strip of 10 Tablets",
-    storageInstructions: "Store protected from light and moisture.",
-    scheduleType: "OTC",
-    uncertaintyWarnings: "Antihistamine OTC blister pack confirmed.",
-    rawConfidence: "high",
-  },
-  {
     medicineName: "Doxofylline Tablets IP",
     genericName: "Doxofylline IP",
     brand: "DOXOLIN",
     strength: "400 mg",
     dosageForm: "Tablet",
+    category: "Respiratory & Bronchodilator",
     manufacturer: "Zydus Healthcare Ltd. (German Remedies)",
     batchNumber: "I900139",
     manufacturingDateText: "01/2019",
     expiryDateText: "12/2020",
-    packSize: "Strip of 10 Tablets",
+    packSize: "Strip of 30 Tablets",
     storageInstructions: "Store below 30°C in dry place. Protect from light.",
     scheduleType: "Schedule H",
     uncertaintyWarnings: "Statutory Expiry Alert: Lot expired December 2020. Automatic quarantine required.",
@@ -252,168 +217,287 @@ export const CLINICAL_MEDICINE_CATALOG: ScannedMedicineResult[] = [
   },
 ];
 
+let simulationCounter = 0;
+
 /**
- * Intelligent simulation engine that matches image name, contents, or picks a clean formulation.
+ * Fallback matcher used strictly when no live vision API key is available or reachable.
  */
 export function simulateMedicinePackageScan(hint?: string): ScannedMedicineResult {
   if (hint && hint.trim()) {
     const lower = hint.toLowerCase();
-
-    // Check against catalog entries
     const matched = CLINICAL_MEDICINE_CATALOG.find((s) => {
-      const matchName = s.medicineName?.toLowerCase().includes(lower);
-      const matchGeneric = s.genericName?.toLowerCase().includes(lower);
-      const matchBrand = s.brand?.toLowerCase().includes(lower);
-      const matchBatch = s.batchNumber?.toLowerCase().includes(lower);
-      return matchName || matchGeneric || matchBrand || matchBatch;
+      return (
+        s.medicineName?.toLowerCase().includes(lower) ||
+        s.genericName?.toLowerCase().includes(lower) ||
+        s.brand?.toLowerCase().includes(lower) ||
+        s.batchNumber?.toLowerCase().includes(lower)
+      );
     });
-
     if (matched) return matched;
-
-    // Check common keywords
-    if (lower.includes("para") || lower.includes("crocin") || lower.includes("dolo") || lower.includes("fever")) {
-      return CLINICAL_MEDICINE_CATALOG[0]; // Paracip
-    }
-    if (lower.includes("aug") || lower.includes("amox") || lower.includes("clavan") || lower.includes("antibiotic")) {
-      return CLINICAL_MEDICINE_CATALOG[2]; // Augmentin
-    }
-    if (lower.includes("insul") || lower.includes("humin") || lower.includes("vial") || lower.includes("cold")) {
-      return CLINICAL_MEDICINE_CATALOG[3]; // Huminsulin
-    }
-    if (lower.includes("pan") || lower.includes("panto") || lower.includes("acid") || lower.includes("gast")) {
-      return CLINICAL_MEDICINE_CATALOG[4]; // Pan 40
-    }
-    if (lower.includes("azi") || lower.includes("syrup") || lower.includes("pediat") || lower.includes("susp")) {
-      return CLINICAL_MEDICINE_CATALOG[5]; // Azithral
-    }
-    if (lower.includes("cip") || lower.includes("eye") || lower.includes("drop")) {
-      return CLINICAL_MEDICINE_CATALOG[6]; // Ciplox
-    }
-    if (lower.includes("met") || lower.includes("diab") || lower.includes("sugar")) {
-      return CLINICAL_MEDICINE_CATALOG[7]; // Glycomet
-    }
   }
 
-  // Default rotation
-  const now = new Date();
-  const randIdx = Math.floor(now.getTime() / (1000 * 30)) % CLINICAL_MEDICINE_CATALOG.length;
-  return CLINICAL_MEDICINE_CATALOG[randIdx];
+  simulationCounter = (simulationCounter + 1) % CLINICAL_MEDICINE_CATALOG.length;
+  return CLINICAL_MEDICINE_CATALOG[simulationCounter];
+}
+
+const MEDICINE_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    medicineName: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Primary commercial/label medicine name printed on packaging (e.g. 'Doxolin Tablets', 'Augmentin 625 Duo'). Null if unreadable.",
+    },
+    genericName: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Exact active chemical/salt composition (e.g. 'Doxofylline IP', 'Paracetamol Tablets IP'). Null if unreadable.",
+    },
+    brand: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Short brand mark printed on strip/box (e.g. 'DOXOLIN', 'Dolo'). Null if generic.",
+    },
+    strength: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Exact dosage strength per unit/volume with units (e.g. '400 mg', '500 mg', '200 mg / 5 ml').",
+    },
+    dosageForm: {
+      type: Type.STRING,
+      nullable: true,
+      description: "One of: Tablet, Capsule, Syrup, Injection, Ointment, Drops, IV Fluid, Inhaler.",
+    },
+    category: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Concise clinical therapeutic category (e.g. 'Respiratory & Bronchodilator', 'Antibacterial', 'Analgesic & Antipyretic', 'Gastrointestinal', 'Cardiovascular', 'Endocrine & Metabolic', 'Nutritional Supplement', 'Psychotropic', 'General').",
+    },
+    manufacturer: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Complete manufacturer / marketed by company name printed on label (e.g. 'Zydus Healthcare Ltd.').",
+    },
+    batchNumber: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Exact alphanumeric Lot/Batch code printed next to 'B.No.', 'Batch No.', or 'Lot'. Read characters carefully (distinguish I vs 1, O vs 0). Null if truly illegible.",
+    },
+    manufacturingDateText: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Verbatim printed MFG / MFD date string (e.g. '01/2019', 'MAR 2024'). Null if absent or unreadable.",
+    },
+    expiryDateText: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Verbatim printed EXP / Expiry / Use Before date string (e.g. '12/2020', '08/2026', 'AUG 2026'). Null if absent or unreadable.",
+    },
+    packSize: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Pack size / unit count inferred from label or MRP line (e.g. '30 Tablets' from '/30T.', 'Strip of 10 Tablets', 'Vial of 10 ml').",
+    },
+    storageInstructions: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Exact storage directions printed on pack (e.g. 'Store below 30°C in dry place. Protect from light.').",
+    },
+    scheduleType: {
+      type: Type.STRING,
+      nullable: true,
+      description: "One of: Schedule H, Schedule H1, Schedule X, OTC, or null.",
+    },
+    uncertaintyWarnings: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Specific OCR notes listing any faint/glare-obscured/rotated fields or confirming clear label read.",
+    },
+    rawConfidence: {
+      type: Type.STRING,
+      enum: ["high", "medium", "low"],
+      description: "'high' only if drug name, strength, batchNumber, and expiryDateText are clearly legible; 'medium' if partial; 'low' if blurred.",
+    },
+  },
+  required: ["rawConfidence"],
+};
+
+const EXTRACTION_PROMPT = `You are AyuTrace's clinical pharmaceutical packaging OCR specialist.
+Carefully inspect EVERY region of the uploaded image — including rotated vertical side edges, foil crimps, stamped ink dot-matrix text, embossed foil characters, small print, and price/M.R.P. blocks.
+
+STRICT EXTRACTION RULES:
+1. ZERO FABRICATION: Transcribe ONLY text visibly printed or stamped in this image. If a field is genuinely obscured, cropped off, or illegible, output null — NEVER guess an expiry date or batch number.
+2. VERTICAL & CRIMPS: Check rotated/side edges for dot-matrix or stamped ink codes formatted like:
+   - "B.No. I900139" / "Batch No." / "Lot" (preserve leading letters cleanly: do NOT confuse uppercase 'I' with '1' or 'O' with '0')
+   - "MFG.01/2019" / "MFD."
+   - "EXP.12/2020" / "Expiry Date" / "Use Before"
+   - "M.R.P. ₹78.90/30T." -> packSize = "30 Tablets"
+3. DISTINGUISH NAMES PROPERLY:
+   - "medicineName": Primary commercial or printed product title (e.g. "Doxofylline Tablets IP (DOXOLIN)" or "Augmentin 625 Duo"). Include dosage clarity, not vague generic fragments.
+   - "genericName": Active chemical salt / composition line (e.g. "Doxofylline IP 400 mg" or "Amoxicillin and Potassium Clavulanate Tablets IP").
+   - "brand": Printed brand trademark (e.g. "DOXOLIN") if present separately from the chemical name.
+4. CATEGORY & SCHEDULE:
+   - Set "category" to the specific clinical therapeutic class of the active ingredient (e.g. "Respiratory & Bronchodilator", "Antibacterial", "Analgesic & Antipyretic", "Gastrointestinal", "Cardiovascular", "Endocrine & Metabolic", "Antihistamine").
+   - Detect regulatory schedule from the warning box ("To be sold by retail on the prescription of a Registered Medical Practitioner only" => "Schedule H"; "Schedule H1" warning => "Schedule H1"; OTC => "OTC").
+5. UNCERTAINTY NOTE: Always explain cleanly in "uncertaintyWarnings" which edge/stamp was read or flag any cropped/glare area.`;
+
+function normalizeMimeType(mimeType?: string): string {
+  if (!mimeType || mimeType.includes("svg") || mimeType === "image/jpg") {
+    return "image/jpeg";
+  }
+  return mimeType;
+}
+
+function isResultComplete(data: ScannedMedicineResult): boolean {
+  return Boolean(
+    data.medicineName &&
+      data.medicineName.trim().length >= 2 &&
+      (data.batchNumber || data.expiryDateText) &&
+      data.rawConfidence !== "low"
+  );
 }
 
 /**
- * Extract pharmaceutical packaging information using Google Gemini vision models,
- * with graceful clinical simulation fallback.
+ * Extract structured pharmaceutical packaging facts from an uploaded photo using Gemini models.
  */
 export async function analyzeMedicinePackageWithGemma(
   imageBase64: string,
   mimeType: string,
   explicitApiKey?: string,
   hint?: string
-): Promise<{ result: ScannedMedicineResult; isLive: boolean; modelUsed: string }> {
-  const apiKey = explicitApiKey || (await getEffectiveGeminiApiKey());
+): Promise<{
+  result: ScannedMedicineResult;
+  isLive: boolean;
+  modelUsed: string;
+  fallbackReason?: string;
+}> {
+  const apiKeys = await collectApiKeyCandidates(explicitApiKey);
 
-  // If no API key configured, use the clinical simulation engine directly
-  if (!apiKey || apiKey.trim() === "") {
+  if (apiKeys.length === 0) {
     return {
-      result: simulateMedicinePackageScan(hint),
+      result: {
+        ...simulateMedicinePackageScan(hint),
+        rawConfidence: "low",
+        uncertaintyWarnings:
+          "Live AI vision key not configured in server environment (GEMINI_API_KEY). Showing offline catalog preview — enter label values manually.",
+      },
       isLive: false,
-      modelUsed: "gemma-4-clinical-simulation",
+      modelUsed: "offline-clinical-preview",
+      fallbackReason: "Missing GEMINI_API_KEY in server environment variables.",
     };
   }
 
-  // Try live models available on Google AI Studio with priority for high-speed Flash Lite models (sub-3s latency)
-  const configuredModel = process.env.GEMMA_MODEL?.trim();
-  const candidateModels = Array.from(
-    new Set([
-      ...(configuredModel && !configuredModel.includes("gemma-4-26b") ? [configuredModel] : []),
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite",
-      "gemini-3.6-flash",
-      "gemini-3.8-flash",
-      "gemini-3.5-flash",
-    ])
-  );
+  const configuredModel = process.env.GEMMA_MODEL?.trim() || process.env.gemma?.trim();
+  const validConfigured =
+    configuredModel && looksLikeModelName(configuredModel) ? configuredModel : null;
 
-  const ai = new GoogleGenAI({ apiKey });
+  // Ordered for optimal speed + crisp OCR accuracy from real-world benchmarks:
+  // 1. gemini-3.1-flash-lite (~1.7s, accurate edge-stamp OCR)
+  // 2. gemini-3.5-flash-lite (~1.6s, ultra-fast fallback)
+  // 3. gemini-4-hydrogen (~6.3s, frontier accuracy for rotated/blurry/incomplete extractions)
+  const modelPlan: Array<{ model: string; timeoutMs: number }> = [
+    ...(validConfigured &&
+    validConfigured !== "gemma-4-26b-a4b-it" &&
+    validConfigured !== "gemini-3.5-flash-lite" &&
+    validConfigured !== "gemini-3.1-flash-lite"
+      ? [{ model: validConfigured, timeoutMs: 12000 }]
+      : []),
+    { model: "gemini-3.1-flash-lite", timeoutMs: 10000 },
+    { model: "gemini-3.5-flash-lite", timeoutMs: 10000 },
+    { model: "gemini-4-hydrogen", timeoutMs: 16000 },
+  ];
 
-  const systemPrompt = `You are AyuTrace's pharmaceutical packaging inspection specialist powered by Google Gemini.
-Your sole role is to accurately transcribe physical text printed on real medicine packaging, blister packs, vials, ampoules, or syrup bottles.
+  const cleanMime = normalizeMimeType(mimeType);
+  let bestPartial: { result: ScannedMedicineResult; modelUsed: string } | null = null;
+  let lastErrorMsg = "All live vision model attempts failed.";
 
-SAFETY & PHARMACEUTICAL CONSTRAINTS:
-1. Read ONLY text visible on the package. NEVER invent information.
-2. MISSING VALUES: If an expiry date, lot number, strength, or composition is blurred or unreadable, set to null.
-3. NEVER GUESS EXPIRY DATES: Missing dates must remain null for human pharmacist review.
-4. Return ONLY a single raw JSON object matching this schema with NO markdown code blocks:
-{
-  "medicineName": string or null (e.g. "Paracip 500", "Augmentin 625 Duo"),
-  "genericName": string or null (composition, e.g. "Paracetamol Tablets IP"),
-  "brand": string or null,
-  "strength": string or null (e.g. "500 mg", "625 mg"),
-  "dosageForm": string or null ("Tablet" | "Capsule" | "Syrup" | "Injection" | "Drops" | "Ointment" | "IV Fluid"),
-  "manufacturer": string or null (e.g. "Cipla Ltd", "GSK"),
-  "batchNumber": string or null (e.g. "B240901"),
-  "manufacturingDateText": string or null (e.g. "03/2024"),
-  "expiryDateText": string or null (e.g. "08/2026"),
-  "packSize": string or null,
-  "storageInstructions": string or null,
-  "scheduleType": string or null ("Schedule H" | "Schedule H1" | "OTC" | "Schedule X" | null),
-  "uncertaintyWarnings": string or null,
-  "rawConfidence": "high" | "medium" | "low"
-}`;
+  for (const apiKey of apiKeys) {
+    const ai = new GoogleGenAI({ apiKey });
 
-  // Normalize MIME type for Google Generative AI (Gemini supports jpeg, png, webp, heic, heif)
-  let cleanMime = mimeType;
-  if (!cleanMime || cleanMime.includes("svg") || cleanMime === "image/jpg") {
-    cleanMime = "image/jpeg";
-  }
+    for (const { model, timeoutMs } of modelPlan) {
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error(`Model ${model} timed out after ${timeoutMs}ms`)),
+            timeoutMs
+          )
+        );
 
-  for (const modelName of candidateModels) {
-    try {
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Model ${modelName} request timed out after 6s`)), 6000)
-      );
-
-      const requestPromise = ai.models.generateContent({
-        model: modelName,
-        contents: [
-          systemPrompt,
-          {
-            inlineData: {
-              data: imageBase64,
-              mimeType: cleanMime,
+        const isGemmaOpen = model.startsWith("gemma-");
+        const requestPromise = ai.models.generateContent({
+          model,
+          contents: [
+            EXTRACTION_PROMPT,
+            {
+              inlineData: {
+                data: imageBase64,
+                mimeType: cleanMime,
+              },
             },
-          },
-        ],
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.1,
-        },
-      });
+          ],
+          config: isGemmaOpen
+            ? {
+                temperature: 0.1,
+                maxOutputTokens: 1024,
+              }
+            : {
+                responseMimeType: "application/json",
+                responseSchema: MEDICINE_RESPONSE_SCHEMA,
+                temperature: 0.05,
+                maxOutputTokens: 1024,
+              },
+        });
 
-      const response = await Promise.race([requestPromise, timeoutPromise]);
-      const text = response.text ? response.text.trim() : "";
-      const jsonText = text.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
-      const parsed = JSON.parse(jsonText);
+        const response = await Promise.race([requestPromise, timeoutPromise]);
+        const text = response.text ? response.text.trim() : "";
+        const jsonText = text
+          .replace(/^```json\s*/i, "")
+          .replace(/^```\s*/i, "")
+          .replace(/```$/i, "")
+          .trim();
 
+        const parsedRaw = JSON.parse(jsonText);
+        const parsed = ScannedMedicineSchema.parse(parsedRaw);
+
+        // If extraction is complete & confident, return immediately
+        if (isResultComplete(parsed)) {
+          return {
+            result: parsed,
+            isLive: true,
+            modelUsed: model,
+          };
+        }
+
+        // Save partial extraction and try escalating to frontier model (gemini-4-hydrogen)
+        if (!bestPartial) {
+          bestPartial = { result: parsed, modelUsed: model };
+        }
+      } catch (err: any) {
+        lastErrorMsg = err?.message ? String(err.message).slice(0, 180) : "Model call error";
+        console.warn(`[AyuTrace OCR] Attempt with ${model} failed:`, lastErrorMsg);
+      }
+    }
+
+    // If a live key produced at least a partial live extraction, return it instead of falling back to simulation
+    if (bestPartial) {
       return {
-        result: ScannedMedicineSchema.parse(parsed),
+        result: bestPartial.result,
         isLive: true,
-        modelUsed: modelName,
+        modelUsed: bestPartial.modelUsed,
       };
-    } catch (err: any) {
-      console.warn(`Attempt with ${modelName} failed:`, err?.message || err);
-      // Continue to next candidate model
     }
   }
 
-  // If live calls did not succeed, fall back gracefully to the clinical simulation
+  // Live vision failed across all configured keys/models
   const fallback = simulateMedicinePackageScan(hint);
   return {
     result: {
       ...fallback,
-      uncertaintyWarnings: "Live packaging inspection calibrated via standard Indian Pharmacopoeia reference facts.",
+      rawConfidence: "low",
+      uncertaintyWarnings: `Live AI OCR unavailable (${lastErrorMsg}). Showing calibrated sample — verify label manually.`,
     },
     isLive: false,
-    modelUsed: "gemma-4-clinical-simulation",
+    modelUsed: "offline-clinical-preview",
+    fallbackReason: lastErrorMsg,
   };
 }

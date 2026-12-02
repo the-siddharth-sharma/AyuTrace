@@ -3,6 +3,7 @@ import { withDbTimeout } from "@/lib/db/prisma";
 import { AppSettingsSchema } from "@/lib/validations/medicine";
 import { fetchWithCache, invalidateCache } from "@/lib/cache/api-cache";
 import { getCurrentUser } from "@/lib/auth/session";
+import { isGemmaConfigured } from "@/lib/ai/gemma";
 import { getStoredSettings, updateStoredSettings } from "@/lib/inventory/store";
 
 export const dynamic = "force-dynamic";
@@ -33,9 +34,7 @@ export async function GET() {
           orderBy: { name: "asc" },
         });
 
-        const hasEnvKey = Boolean(
-          process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== ""
-        );
+        const hasEnvKey = isGemmaConfigured();
         const hasDbKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim() !== "");
         const isConfigured = hasEnvKey || hasDbKey;
 
@@ -43,7 +42,7 @@ export async function GET() {
           ...settings,
           geminiApiKey: settings.geminiApiKey ? "••••••••••••••••" : "",
           isGemmaConfigured: isConfigured,
-          configuredModel: process.env.GEMMA_MODEL || "gemini-3.5-flash-lite",
+          configuredModel: process.env.GEMMA_MODEL || "gemini-3.1-flash-lite",
           facilities,
         };
       }, 1500);
@@ -105,9 +104,7 @@ export async function PUT(request: Request) {
 
       invalidateCache("settings");
 
-      const hasEnvKey = Boolean(
-        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== ""
-      );
+      const hasEnvKey = isGemmaConfigured();
       const hasDbKey = Boolean(updated.geminiApiKey && updated.geminiApiKey.trim() !== "");
       const isConfigured = hasEnvKey || hasDbKey;
 
@@ -115,7 +112,7 @@ export async function PUT(request: Request) {
         ...updated,
         geminiApiKey: updated.geminiApiKey ? "••••••••••••••••" : "",
         isGemmaConfigured: isConfigured,
-        configuredModel: process.env.GEMMA_MODEL || "gemini-3.5-flash-lite",
+        configuredModel: process.env.GEMMA_MODEL || "gemini-3.1-flash-lite",
       };
     } catch (dbErr: any) {
       console.warn("PUT /api/settings updating resilient store:", dbErr?.message);

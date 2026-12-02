@@ -29,9 +29,38 @@ import { ScannedMedicineResult } from "@/lib/ai/gemma";
 import { parseMedicineExpiryDate, evaluateMedicineExpiry, getExpiryCategoryBadge } from "@/lib/inventory/dates";
 import { revalidateAll } from "@/lib/hooks/use-swr-api";
 
+const INITIAL_FORM_DATA = {
+  name: "",
+  genericName: "",
+  brand: "",
+  manufacturer: "",
+  strength: "",
+  dosageForm: "Tablet",
+  category: "General",
+  packSize: "",
+  storageInstructions: "",
+  scheduleType: "Schedule H",
+  warnings: "",
+  batchNumber: "",
+  manufacturingDateText: "",
+  expiryDateText: "",
+  normalizedExpiryDate: "",
+  quantity: 10,
+  notes: "",
+  verifiedBy: "Staff Pharmacist",
+};
+
+interface ScanMeta {
+  isLive: boolean;
+  modelUsed: string;
+  notice?: string;
+  fallbackReason?: string | null;
+}
+
 export function ScannerWorkspace() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const [activeTab, setActiveTab] = useState<"scan" | "manual">("scan");
 
@@ -50,31 +79,13 @@ export function ScannerWorkspace() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [extractedData, setExtractedData] = useState<ScannedMedicineResult | null>(null);
+  const [scanMeta, setScanMeta] = useState<ScanMeta | null>(null);
 
   // Editable Form State
-  const [formData, setFormData] = useState({
-    name: "",
-    genericName: "",
-    brand: "",
-    manufacturer: "",
-    strength: "",
-    dosageForm: "Tablet",
-    category: "General",
-    packSize: "",
-    storageInstructions: "",
-    scheduleType: "Schedule H",
-    warnings: "",
-    batchNumber: "",
-    manufacturingDateText: "",
-    expiryDateText: "",
-    normalizedExpiryDate: "",
-    quantity: 10,
-    notes: "",
-    verifiedBy: "Staff Pharmacist",
-  });
+  const [formData, setFormData] = useState(INITIAL_FORM_DATA);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
   // Load facilities and locations on mount
   useEffect(() => {
@@ -124,7 +135,7 @@ export function ScannerWorkspace() {
     }
   };
 
-  // Compress and resize client-side to max 1600px / 85% JPEG to eliminate upload lag and reduce token overhead
+  // Compress and resize client-side to max 2048px / 92% JPEG for crisp small-foil OCR text
   const optimizeImageForOCR = (file: File): Promise<string> => {
     return new Promise((resolve) => {
       if (file.type === "image/svg+xml") {
@@ -136,9 +147,10 @@ export function ScannerWorkspace() {
 
       const reader = new FileReader();
       reader.onload = (e) => {
+        const rawUrl = e.target?.result as string;
         const img = new Image();
         img.onload = () => {
-          const MAX_DIM = 1600;
+          const MAX_DIM = 2048;
           let width = img.width;
           let height = img.height;
 
@@ -158,22 +170,40 @@ export function ScannerWorkspace() {
           const ctx = canvas.getContext("2d");
           if (ctx) {
             ctx.drawImage(img, 0, 0, width, height);
-            const compressed = canvas.toDataURL("image/jpeg", 0.85);
+            const compressed = canvas.toDataURL("image/jpeg", 0.92);
             resolve(compressed);
           } else {
-            resolve(e.target?.result as string);
+            resolve(rawUrl);
           }
         };
-        img.onerror = () => resolve(e.target?.result as string);
-        img.src = e.target?.result as string;
+        img.onerror = () => resolve(rawUrl);
+        img.src = rawUrl;
       };
+      reader.onerror = () => resolve("");
       reader.readAsDataURL(file);
     });
   };
 
+  const resetForNextScan = (clearImage: boolean = true) => {
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
+      scanAbortRef.current = null;
+    }
+    setIsScanning(false);
+    setScanError(null);
+    setExtractedData(null);
+    setScanMeta(null);
+    setFormData(INITIAL_FORM_DATA);
+    if (clearImage) {
+      setImageFile(null);
+      setImagePreview(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
   const handleFile = async (file: File) => {
-    if (!file.type.match(/^image\/(jpeg|jpg|png|webp|svg\+xml)$/i)) {
-      setScanError("Please select a valid packaging image (JPG, PNG, or WebP).");
+    if (!file.type.startsWith("image/")) {
+      setScanError("Please select a valid packaging image (JPG, PNG, WebP, or mobile photo).");
       return;
     }
     if (file.size > 20 * 1024 * 1024) {
@@ -181,14 +211,18 @@ export function ScannerWorkspace() {
       return;
     }
 
-    setScanError(null);
+    // Clear previous scan state and form fields so stale data never bleeds into a new photo
+    resetForNextScan(false);
+    setSaveSuccessMsg(null);
     setImageFile(file);
-    setExtractedData(null);
-    setSaveSuccess(false);
 
     try {
       const optimizedDataUrl = await optimizeImageForOCR(file);
-      setImagePreview(optimizedDataUrl);
+      if (optimizedDataUrl) {
+        setImagePreview(optimizedDataUrl);
+      } else {
+        setScanError("Could not read image preview. Please try another photo format (JPG or PNG).");
+      }
     } catch {
       const reader = new FileReader();
       reader.onload = () => {
@@ -202,17 +236,27 @@ export function ScannerWorkspace() {
   const handleAnalyze = async () => {
     if (!imagePreview) return;
 
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setIsScanning(true);
     setScanError(null);
+    setSaveSuccessMsg(null);
 
     try {
       const res = await fetch("/api/scan-medicine", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           imageBase64: imagePreview,
           imageName: imageFile?.name || "",
-          mimeType: imageFile?.type || "image/jpeg",
+          mimeType: imagePreview.startsWith("data:image/jpeg")
+            ? "image/jpeg"
+            : imageFile?.type || "image/jpeg",
         }),
       });
 
@@ -222,49 +266,59 @@ export function ScannerWorkspace() {
         throw new Error(result.error || "Packaging extraction encountered an error");
       }
 
-      const data: ScannedMedicineResult = result.data;
+      const data: ScannedMedicineResult = result.data || {};
       setExtractedData(data);
+      setScanMeta({
+        isLive: Boolean(result.isLive),
+        modelUsed: result.modelUsed || "unknown",
+        notice: result.notice,
+        fallbackReason: result.fallbackReason || null,
+      });
 
       const parsedDate = parseMedicineExpiryDate(data.expiryDateText);
 
+      // Replace form cleanly from the fresh scan result (do NOT merge stale values from prior medicine scans)
       setFormData((prev) => ({
-        ...prev,
-        name: data.medicineName || prev.name,
-        genericName: data.genericName || prev.genericName,
-        brand: data.brand || prev.brand,
-        manufacturer: data.manufacturer || prev.manufacturer,
-        strength: data.strength || prev.strength,
-        dosageForm: data.dosageForm || prev.dosageForm,
-        packSize: data.packSize || prev.packSize,
-        storageInstructions: data.storageInstructions || prev.storageInstructions,
-        scheduleType: data.scheduleType || prev.scheduleType,
-        warnings: data.uncertaintyWarnings || prev.warnings,
-        batchNumber: data.batchNumber || prev.batchNumber,
-        manufacturingDateText: data.manufacturingDateText || prev.manufacturingDateText,
-        expiryDateText: data.expiryDateText || prev.expiryDateText,
-        normalizedExpiryDate: parsedDate.isoDate ? parsedDate.isoDate.split("T")[0] : prev.normalizedExpiryDate,
-        notes: data.uncertaintyWarnings && !data.uncertaintyWarnings.toLowerCase().includes("error")
-          ? `AI Note: ${data.uncertaintyWarnings}`
-          : "Verified from package scan for clinical intake.",
+        ...INITIAL_FORM_DATA,
+        quantity: prev.quantity || 10,
+        verifiedBy: prev.verifiedBy || "Staff Pharmacist",
+        name: data.medicineName || "",
+        genericName: data.genericName || "",
+        brand: data.brand || "",
+        manufacturer: data.manufacturer || "",
+        strength: data.strength || "",
+        dosageForm: data.dosageForm || "Tablet",
+        category: data.category || "General",
+        packSize: data.packSize || "",
+        storageInstructions: data.storageInstructions || "",
+        scheduleType: data.scheduleType || "Schedule H",
+        warnings: data.uncertaintyWarnings || "",
+        batchNumber: data.batchNumber || "",
+        manufacturingDateText: data.manufacturingDateText || "",
+        expiryDateText: data.expiryDateText || "",
+        normalizedExpiryDate: parsedDate.isoDate ? parsedDate.isoDate.split("T")[0] : "",
+        notes:
+          data.uncertaintyWarnings && !data.uncertaintyWarnings.toLowerCase().includes("error")
+            ? `AI Note: ${data.uncertaintyWarnings}`
+            : "Verified from package scan for clinical intake.",
       }));
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       setScanError(err.message || "Failed to analyze packaging photo");
     } finally {
-      setIsScanning(false);
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        setIsScanning(false);
+      }
     }
   };
 
   const handleReset = () => {
-    setImageFile(null);
-    setImagePreview(null);
-    setExtractedData(null);
-    setScanError(null);
-    setSaveSuccess(false);
-    if (fileInputRef.current) fileInputRef.current.value = "";
+    setSaveSuccessMsg(null);
+    resetForNextScan(true);
   };
 
-  const handleSaveToInventory = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitInventoryBatch = async (scanNextAfterSave: boolean) => {
     if (!formData.name.trim()) {
       setScanError("Medicine commercial name is required.");
       return;
@@ -280,6 +334,7 @@ export function ScannerWorkspace() {
 
     setIsSubmitting(true);
     setScanError(null);
+    setSaveSuccessMsg(null);
 
     try {
       const res = await fetch("/api/inventory", {
@@ -305,16 +360,33 @@ export function ScannerWorkspace() {
         throw new Error(json.error || "Failed to commit medicine batch to inventory");
       }
 
-      setSaveSuccess(true);
+      const savedName = formData.name;
+      const savedLot = formData.batchNumber;
       revalidateAll();
-      setTimeout(() => {
-        router.push("/inventory");
-      }, 1200);
+
+      if (scanNextAfterSave) {
+        resetForNextScan(true);
+        setSaveSuccessMsg(
+          `Saved "${savedName}" (Lot ${savedLot}) to inventory! Ready to scan next package.`
+        );
+      } else {
+        setSaveSuccessMsg(
+          `Saved "${savedName}" (Lot ${savedLot}) to inventory! Redirecting to stock ledger...`
+        );
+        setTimeout(() => {
+          router.push("/inventory");
+        }, 900);
+      }
     } catch (err: any) {
       setScanError(err.message || "Failed to commit inventory record.");
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSaveToInventory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitInventoryBatch(false);
   };
 
   return (
@@ -385,13 +457,22 @@ export function ScannerWorkspace() {
       </div>
 
       {/* Success Notification */}
-      {saveSuccess && (
-        <div className="rounded-2xl border border-teal-200 bg-teal-50/90 p-4 text-teal-900 flex items-center gap-3 animate-in fade-in slide-in-from-top-2">
-          <CheckCircle2 className="h-5 w-5 text-teal-700 shrink-0" />
-          <div>
-            <p className="font-bold text-sm">Medicine Batch Verified & Ingested into Inventory!</p>
-            <p className="text-xs text-teal-700">Redirecting to stock ledger...</p>
+      {saveSuccessMsg && (
+        <div className="rounded-2xl border border-teal-200 bg-teal-50/90 p-4 text-teal-900 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="h-5 w-5 text-teal-700 shrink-0" />
+            <div>
+              <p className="font-bold text-sm">Medicine Batch Verified & Ingested into Inventory</p>
+              <p className="text-xs text-teal-700">{saveSuccessMsg}</p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setSaveSuccessMsg(null)}
+            className="text-teal-700 hover:text-teal-900 font-bold text-xs cursor-pointer"
+          >
+            ✕
+          </button>
         </div>
       )}
 
@@ -428,6 +509,21 @@ export function ScannerWorkspace() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 px-4 pb-4">
+                {/* Persistent file input so users can re-upload or replace photos repeatedly */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      handleFile(file);
+                    }
+                    e.target.value = "";
+                  }}
+                  className="hidden"
+                />
+
                 {!imagePreview ? (
                   <div className="space-y-3">
                     {/* Clean Dropzone */}
@@ -458,26 +554,30 @@ export function ScannerWorkspace() {
                         Drop packaging photo here or click to browse
                       </p>
                       <p className="mt-1 text-[11px] text-slate-400">
-                        Supports JPG, PNG, and WebP (up to 8MB)
+                        Supports JPG, PNG, WebP, and mobile camera photos (up to 20MB)
                       </p>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/jpg,image/webp"
-                        capture="environment"
-                        onChange={(e) => {
-                          if (e.target.files && e.target.files[0]) {
-                            handleFile(e.target.files[0]);
-                          }
-                        }}
-                        className="hidden"
-                      />
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {/* Image Preview with Medical Viewfinder Styling */}
-                    <div className="relative aspect-4/3 w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-900 shadow-inner">
+                    {/* Image Preview with Drag-and-Drop Replace Support */}
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={() => setIsDragging(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDragging(false);
+                        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                          handleFile(e.dataTransfer.files[0]);
+                        }
+                      }}
+                      className={`relative aspect-4/3 w-full overflow-hidden rounded-xl border bg-slate-900 shadow-inner transition-all ${
+                        isDragging ? "border-teal-400 ring-2 ring-teal-400/50" : "border-slate-200"
+                      }`}
+                    >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={imagePreview}
@@ -495,22 +595,39 @@ export function ScannerWorkspace() {
                       )}
                     </div>
 
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <Button
+                        type="button"
                         onClick={handleAnalyze}
                         disabled={isScanning}
-                        className="flex-1 gap-2 bg-teal-700 hover:bg-teal-800 text-white font-bold h-9.5 rounded-xl shadow-xs"
+                        className="flex-1 gap-2 bg-teal-700 hover:bg-teal-800 text-white font-bold h-9.5 rounded-xl shadow-xs cursor-pointer"
                       >
                         <Sparkles className="h-4 w-4" />
-                        {isScanning ? "Extracting..." : "Scan & Extract Details"}
+                        {isScanning
+                          ? "Extracting..."
+                          : extractedData
+                          ? "Re-Scan Package Label"
+                          : "Scan & Extract Details"}
                       </Button>
                       <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={isScanning}
+                        className="h-9.5 px-3 rounded-xl border-slate-300 text-xs font-semibold text-slate-700 gap-1.5 cursor-pointer"
+                        title="Choose a different packaging photo"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        New Photo
+                      </Button>
+                      <Button
+                        type="button"
                         variant="outline"
                         onClick={handleReset}
                         disabled={isScanning}
                         size="icon"
-                        title="Upload another photo"
-                        className="h-9.5 w-9.5 rounded-xl border-slate-300"
+                        title="Clear image and form"
+                        className="h-9.5 w-9.5 rounded-xl border-slate-300 cursor-pointer"
                       >
                         <RotateCcw className="h-4 w-4 text-slate-600" />
                       </Button>
@@ -525,7 +642,7 @@ export function ScannerWorkspace() {
           <div className="lg:col-span-7">
             <Card className="border-slate-200/90 shadow-xs">
               <CardHeader className="pb-3 pt-4 px-5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div>
                     <CardTitle className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <ShieldCheck className="h-4 w-4 text-teal-700" />
@@ -535,12 +652,41 @@ export function ScannerWorkspace() {
                       Mandatory review of composition, lot number, and statutory expiration cutoff
                     </CardDescription>
                   </div>
-                  {extractedData && (
-                    <Badge variant={extractedData.rawConfidence === "high" ? "success" : "alert"} className="text-[10px]">
-                      {extractedData.rawConfidence === "high" ? "High Confidence Scan" : "Assisted Scan"}
+                  {extractedData && scanMeta && (
+                    <Badge
+                      variant={
+                        !scanMeta.isLive
+                          ? "destructive"
+                          : extractedData.rawConfidence === "high"
+                          ? "success"
+                          : "alert"
+                      }
+                      className="text-[10px] shrink-0"
+                    >
+                      {!scanMeta.isLive
+                        ? "Offline Fallback"
+                        : extractedData.rawConfidence === "high"
+                        ? `Live OCR (${scanMeta.modelUsed})`
+                        : `Partial OCR (${scanMeta.modelUsed})`}
                     </Badge>
                   )}
                 </div>
+                {scanMeta && !scanMeta.isLive && (
+                  <div className="mt-2.5 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="font-bold">Live Cloud OCR Unavailable:</strong>{" "}
+                      {scanMeta.fallbackReason || "API key not configured."} Please enter or verify the
+                      printed label text below before committing.
+                    </div>
+                  </div>
+                )}
+                {scanMeta?.isLive && extractedData?.uncertaintyWarnings && (
+                  <div className="mt-2.5 rounded-xl border border-teal-200 bg-teal-50/70 p-2.5 text-[11px] text-teal-900">
+                    <strong className="font-bold">AI Extraction Note:</strong>{" "}
+                    {extractedData.uncertaintyWarnings}
+                  </div>
+                )}
               </CardHeader>
               <CardContent className="px-5 pb-5">
                 <form onSubmit={handleSaveToInventory} className="space-y-4">
@@ -747,14 +893,24 @@ export function ScannerWorkspace() {
                     />
                   </div>
 
-                  <div className="pt-2">
+                  <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
                     <Button
                       type="submit"
                       disabled={isSubmitting || !formData.name.trim() || !formData.batchNumber.trim()}
-                      className="w-full gap-2 font-bold bg-teal-700 hover:bg-teal-800 text-white h-11 rounded-xl shadow-xs cursor-pointer text-sm"
+                      className="flex-1 gap-2 font-bold bg-teal-700 hover:bg-teal-800 text-white h-11 rounded-xl shadow-xs cursor-pointer text-sm"
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      {isSubmitting ? "Committing Verified Batch..." : "Confirm & Commit Batch to Inventory"}
+                      {isSubmitting ? "Committing..." : "Confirm & View Inventory"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isSubmitting || !formData.name.trim() || !formData.batchNumber.trim()}
+                      onClick={() => submitInventoryBatch(true)}
+                      className="gap-2 font-bold border-teal-300 text-teal-800 hover:bg-teal-50 h-11 rounded-xl cursor-pointer text-xs px-4"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Save & Scan Next
                     </Button>
                   </div>
                 </form>

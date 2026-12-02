@@ -1,5 +1,6 @@
 import { evaluateMedicineExpiry, parseMedicineExpiryDate } from "@/lib/inventory/dates";
 import { invalidateCache } from "@/lib/cache/api-cache";
+import { isGemmaConfigured } from "@/lib/ai/gemma";
 
 export interface StoredFacilityInfo {
   id: string;
@@ -1042,14 +1043,14 @@ export function getStoredSettings() {
     name: f.name,
     type: f.type,
   }));
-  const hasEnvKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== "");
+  const hasEnvKey = isGemmaConfigured();
   const hasDbKey = Boolean(settings.geminiApiKey && settings.geminiApiKey.trim() !== "");
 
   return {
     ...settings,
     geminiApiKey: settings.geminiApiKey ? "••••••••••••••••" : "",
     isGemmaConfigured: hasEnvKey || hasDbKey,
-    configuredModel: process.env.GEMMA_MODEL || "gemini-3.5-flash-lite",
+    configuredModel: process.env.GEMMA_MODEL || "gemini-3.1-flash-lite",
     facilities,
   };
 }

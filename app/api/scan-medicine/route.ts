@@ -64,22 +64,30 @@ export async function POST(request: Request) {
       if (body.apiKey) clientApiKey = body.apiKey.trim();
     }
 
-    const { result, isLive, modelUsed } = await analyzeMedicinePackageWithGemma(
+    const { result, isLive, modelUsed, fallbackReason } = await analyzeMedicinePackageWithGemma(
       base64Image,
       mimeType,
       clientApiKey,
       imageName
     );
 
-    return NextResponse.json({
-      success: true,
-      data: result,
-      isLive,
-      modelUsed,
-      notice: isLive
-        ? `AyuTrace: Extracted facts via live cloud vision (${modelUsed}). Mandatory pharmacist verification required.`
-        : "AyuTrace: Calibrated packaging inspection active. Mandatory pharmacist verification required.",
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        data: result,
+        isLive,
+        modelUsed,
+        fallbackReason: fallbackReason || null,
+        notice: isLive
+          ? `Live vision (${modelUsed}) extracted label details. Mandatory pharmacist verification required.`
+          : `Live vision unavailable (${fallbackReason || "no API key"}). Showing offline preview — verify fields manually.`,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
+      }
+    );
   } catch (error: any) {
     console.error("POST /api/scan-medicine error:", error);
     return NextResponse.json(
