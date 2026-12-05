@@ -7,6 +7,7 @@ export async function POST(request: Request) {
   try {
     const contentType = request.headers.get("content-type") || "";
     let base64Image = "";
+    let enhancedBase64Image: string | undefined = undefined;
     let mimeType = "image/jpeg";
     let clientApiKey: string | undefined = undefined;
     let imageName: string | undefined = undefined;
@@ -62,13 +63,17 @@ export async function POST(request: Request) {
 
       mimeType = body.mimeType || "image/jpeg";
       if (body.apiKey) clientApiKey = body.apiKey.trim();
+      if (typeof body.enhancedImageBase64 === "string" && body.enhancedImageBase64.includes(";base64,")) {
+        enhancedBase64Image = body.enhancedImageBase64.split(";base64,")[1];
+      }
     }
 
-    const { result, isLive, fallbackReason } = await analyzeMedicinePackageWithGemma(
+    const { result, isLive, errorCode, fallbackReason } = await analyzeMedicinePackageWithGemma(
       base64Image,
       mimeType,
       clientApiKey,
-      imageName
+      imageName,
+      enhancedBase64Image
     );
 
     return NextResponse.json(
@@ -76,10 +81,11 @@ export async function POST(request: Request) {
         success: true,
         data: result,
         isLive,
+        errorCode: errorCode || null,
         fallbackReason: fallbackReason || null,
         notice: isLive
           ? "Live vision extracted label details. Mandatory pharmacist verification required."
-          : "Live vision temporarily unavailable. Showing offline preview — verify fields manually.",
+          : fallbackReason || "Live vision temporarily unavailable. Showing offline preview — verify fields manually.",
       },
       {
         headers: {

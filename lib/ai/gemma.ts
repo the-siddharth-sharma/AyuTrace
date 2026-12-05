@@ -1,6 +1,11 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, PartMediaResolutionLevel, Type, createPartFromBase64 } from "@google/genai";
 import { z } from "zod";
 import { withDbTimeout } from "@/lib/db/prisma";
+import {
+  computeExpiryFromMfgAndMonths,
+  isChronologicallyValidDates,
+  parseMedicineExpiryDate,
+} from "@/lib/inventory/dates";
 
 export const ScannedMedicineSchema = z.object({
   medicineName: z.string().optional().nullable(),
@@ -13,6 +18,7 @@ export const ScannedMedicineSchema = z.object({
   batchNumber: z.string().optional().nullable(),
   manufacturingDateText: z.string().optional().nullable(),
   expiryDateText: z.string().optional().nullable(),
+  shelfLifeMonths: z.number().int().min(1).max(120).optional().nullable(),
   packSize: z.string().optional().nullable(),
   storageInstructions: z.string().optional().nullable(),
   scheduleType: z.string().optional().nullable(),
@@ -293,6 +299,11 @@ const MEDICINE_RESPONSE_SCHEMA = {
       nullable: true,
       description: "Verbatim printed EXP / Expiry / Use Before date string (e.g. '12/2020', '08/2026', 'AUG 2026'). Null if absent or unreadable.",
     },
+    shelfLifeMonths: {
+      type: Type.INTEGER,
+      nullable: true,
+      description: "Printed shelf life in months if packaging states e.g. 'Best before 24 months from Mfg.' instead of or alongside EXP date. Null otherwise.",
+    },
     packSize: {
       type: Type.STRING,
       nullable: true,
@@ -323,23 +334,34 @@ const MEDICINE_RESPONSE_SCHEMA = {
 };
 
 const EXTRACTION_PROMPT = `You are AyuTrace's clinical pharmaceutical packaging OCR specialist.
-Carefully inspect EVERY region of the uploaded image — including rotated vertical side edges, foil crimps, stamped ink dot-matrix text, embossed foil characters, small print, and price/M.R.P. blocks.
+Carefully inspect EVERY region of the uploaded image (and if a second contrast-enhanced grayscale view is attached, inspect both together) — including rotated 90°/180° vertical side edges, foil crimps, stamped ink dot-matrix text, embossed/debossed foil characters, curved vial labels, and price/M.R.P. blocks.
 
 STRICT EXTRACTION RULES:
-1. ZERO FABRICATION: Transcribe ONLY text visibly printed or stamped in this image. If a field is genuinely obscured, cropped off, or illegible, output null — NEVER guess an expiry date or batch number.
-2. VERTICAL & CRIMPS: Check rotated/side edges for dot-matrix or stamped ink codes formatted like:
-   - "B.No. I900139" / "Batch No." / "Lot" (preserve leading letters cleanly: do NOT confuse uppercase 'I' with '1' or 'O' with '0')
-   - "MFG.01/2019" / "MFD."
+1. ZERO FABRICATION: Transcribe ONLY text visibly printed, embossed, or stamped in the image. If any field is obscured, cropped off, or genuinely illegible, output null — NEVER guess an expiry date or batch number.
+2. VERTICAL & CRIMPS: Check rotated/side foil crimps for dot-matrix or embossed ink codes formatted like:
+   - "B.No. I900139" / "Batch No." / "Lot" (preserve leading letters cleanly: carefully distinguish uppercase 'I' vs '1', 'O' vs '0', 'S' vs '5', 'B' vs '8')
+   - "MFG.01/2019" / "MFD." / "DOM"
    - "EXP.12/2020" / "Expiry Date" / "Use Before"
+   - If the pack only prints "Best before 24 months from Mfg." without an EXP date, extract shelfLifeMonths = 24.
    - "M.R.P. ₹78.90/30T." -> packSize = "30 Tablets"
-3. DISTINGUISH NAMES PROPERLY:
+3. DO NOT CONFUSE IDENTIFIERS:
+   - NEVER put a Manufacturing License Number ("Mfg. Lic. No.: M/765/2016", "Lic. No.", "DL No."), an internal foil artwork code (e.g. standalone "2062081"), or a 13-digit barcode ("890...") into "batchNumber".
+   - NEVER swap MFG/MFD with EXP/Expiry dates.
+4. DISTINGUISH NAMES PROPERLY:
    - "medicineName": Primary commercial or printed product title (e.g. "Doxofylline Tablets IP (DOXOLIN)" or "Augmentin 625 Duo"). Include dosage clarity, not vague generic fragments.
    - "genericName": Active chemical salt / composition line (e.g. "Doxofylline IP 400 mg" or "Amoxicillin and Potassium Clavulanate Tablets IP").
    - "brand": Printed brand trademark (e.g. "DOXOLIN") if present separately from the chemical name.
-4. CATEGORY & SCHEDULE:
+5. CATEGORY & SCHEDULE:
    - Set "category" to the specific clinical therapeutic class of the active ingredient (e.g. "Respiratory & Bronchodilator", "Antibacterial", "Analgesic & Antipyretic", "Gastrointestinal", "Cardiovascular", "Endocrine & Metabolic", "Antihistamine").
    - Detect regulatory schedule from the warning box ("To be sold by retail on the prescription of a Registered Medical Practitioner only" => "Schedule H"; "Schedule H1" warning => "Schedule H1"; OTC => "OTC").
-5. UNCERTAINTY NOTE: Always explain cleanly in "uncertaintyWarnings" which edge/stamp was read or flag any cropped/glare area.`;
+6. UNCERTAINTY NOTE: Explain cleanly in "uncertaintyWarnings" which edge/stamp was read or flag any cropped/glare/embossed area.`;
+
+export type VisionErrorCode =
+  | "not_configured"
+  | "billing_required"
+  | "invalid_key"
+  | "rate_limited"
+  | "unavailable";
 
 function normalizeMimeType(mimeType?: string): string {
   if (!mimeType || mimeType.includes("svg") || mimeType === "image/jpg") {
@@ -348,27 +370,162 @@ function normalizeMimeType(mimeType?: string): string {
   return mimeType;
 }
 
-function isResultComplete(data: ScannedMedicineResult): boolean {
-  return Boolean(
-    data.medicineName &&
-      data.medicineName.trim().length >= 2 &&
-      (data.batchNumber || data.expiryDateText) &&
-      data.rawConfidence !== "low"
-  );
+const LICENSE_OR_BARCODE_RE =
+  /^(M\/|ML\/?|L\.?\s*NO|LIC\.?\s*NO|DL[\s:-]|MFG\.?\s*LIC)|^\d{1,4}\/\d{4}$|^890\d{10}$/i;
+
+export function postProcessScannedResult(raw: ScannedMedicineResult): {
+  result: ScannedMedicineResult;
+  needsEscalation: boolean;
+} {
+  const result: ScannedMedicineResult = { ...raw };
+  const warnings: string[] = [];
+  if (result.uncertaintyWarnings?.trim()) {
+    warnings.push(result.uncertaintyWarnings.trim());
+  }
+
+  // Strip accidental "B.No." / "Batch No." / "Lot" prefixes from extracted batchNumber
+  if (result.batchNumber) {
+    const cleanedBatch = result.batchNumber
+      .trim()
+      .replace(/^(B\.?\s*NO\.?|BATCH\s*NO\.?|BATCH|LOT\s*NO\.?|LOT)[:.\s-]*/i, "")
+      .trim();
+
+    if (!cleanedBatch) {
+      result.batchNumber = null;
+    } else if (LICENSE_OR_BARCODE_RE.test(cleanedBatch)) {
+      warnings.push(
+        `Rejected candidate "${cleanedBatch}" as a license/barcode number rather than Batch/Lot No. — verify batch stamp manually.`
+      );
+      result.batchNumber = null;
+      result.rawConfidence = "medium";
+    } else {
+      result.batchNumber = cleanedBatch;
+    }
+  }
+
+  // Derive expiry date deterministically when label only prints MFD + shelf-life months
+  if (!result.expiryDateText?.trim() && result.manufacturingDateText && result.shelfLifeMonths) {
+    const computedExp = computeExpiryFromMfgAndMonths(
+      result.manufacturingDateText,
+      result.shelfLifeMonths
+    );
+    if (computedExp) {
+      result.expiryDateText = computedExp;
+      warnings.push(
+        `Computed expiry (${computedExp}) from MFG (${result.manufacturingDateText}) + ${result.shelfLifeMonths} months shelf life.`
+      );
+    }
+  }
+
+  // Validate expiry date parseability and chronological sanity (EXP > MFG)
+  let dateValid = true;
+  if (result.expiryDateText?.trim()) {
+    const parsedExp = parseMedicineExpiryDate(result.expiryDateText);
+    if (!parsedExp.isoDate) {
+      dateValid = false;
+      warnings.push(`Printed expiry "${result.expiryDateText}" requires pharmacist review.`);
+      if (result.rawConfidence === "high") result.rawConfidence = "medium";
+    }
+  }
+
+  if (!isChronologicallyValidDates(result.manufacturingDateText, result.expiryDateText)) {
+    dateValid = false;
+    warnings.push(
+      `Expiry date (${result.expiryDateText}) is not after manufacturing date (${result.manufacturingDateText}) — verify dates.`
+    );
+    if (result.rawConfidence === "high") result.rawConfidence = "medium";
+  }
+
+  if (warnings.length > 0) {
+    result.uncertaintyWarnings = Array.from(new Set(warnings)).join(" ");
+  }
+
+  const hasName = Boolean(result.medicineName && result.medicineName.trim().length >= 2);
+  const hasLotAndExpiry = Boolean(result.batchNumber && result.expiryDateText);
+  const needsEscalation =
+    !hasName || !hasLotAndExpiry || !dateValid || result.rawConfidence !== "high";
+
+  return { result, needsEscalation };
+}
+
+function scoreExtraction(data: ScannedMedicineResult): number {
+  let score = 0;
+  if (data.medicineName?.trim()) score += 3;
+  if (data.genericName?.trim()) score += 2;
+  if (data.strength?.trim()) score += 1;
+  if (data.batchNumber?.trim()) score += 4;
+  if (data.expiryDateText?.trim() && parseMedicineExpiryDate(data.expiryDateText).isoDate) {
+    score += 4;
+  }
+  if (isChronologicallyValidDates(data.manufacturingDateText, data.expiryDateText)) {
+    score += 1;
+  }
+  if (data.rawConfidence === "high") score += 2;
+  else if (data.rawConfidence === "medium") score += 1;
+  return score;
+}
+
+function classifyVisionError(rawMessage: string): {
+  isFatalForKey: boolean;
+  errorCode: VisionErrorCode;
+  userMessage: string;
+} {
+  const lower = rawMessage.toLowerCase();
+  if (
+    lower.includes("403") ||
+    lower.includes("permission_denied") ||
+    lower.includes("free tier is not available") ||
+    lower.includes("billing")
+  ) {
+    return {
+      isFatalForKey: true,
+      errorCode: "billing_required",
+      userMessage:
+        "Cloud vision billing or API tier is inactive on the configured key's project. Enable billing or update the server vision API key.",
+    };
+  }
+  if (
+    lower.includes("401") ||
+    lower.includes("api_key_invalid") ||
+    lower.includes("api key not valid") ||
+    lower.includes("unauthenticated")
+  ) {
+    return {
+      isFatalForKey: true,
+      errorCode: "invalid_key",
+      userMessage:
+        "Configured cloud vision API key was rejected as invalid. Update the server vision API key.",
+    };
+  }
+  if (lower.includes("429") || lower.includes("resource_exhausted") || lower.includes("quota")) {
+    return {
+      isFatalForKey: false,
+      errorCode: "rate_limited",
+      userMessage:
+        "Cloud vision rate limit temporarily exceeded. Please wait a moment and re-scan.",
+    };
+  }
+  return {
+    isFatalForKey: false,
+    errorCode: "unavailable",
+    userMessage: "Live cloud OCR temporarily unavailable. Please verify label details manually.",
+  };
 }
 
 /**
- * Extract structured pharmaceutical packaging facts from an uploaded photo using Gemini models.
+ * Extract structured pharmaceutical packaging facts from an uploaded photo using Gemini vision models.
  */
 export async function analyzeMedicinePackageWithGemma(
   imageBase64: string,
   mimeType: string,
   explicitApiKey?: string,
-  hint?: string
+  hint?: string,
+  enhancedImageBase64?: string
 ): Promise<{
   result: ScannedMedicineResult;
   isLive: boolean;
   modelUsed: string;
+  errorCode?: VisionErrorCode;
   fallbackReason?: string;
 }> {
   const apiKeys = await collectApiKeyCandidates(explicitApiKey);
@@ -383,6 +540,7 @@ export async function analyzeMedicinePackageWithGemma(
       },
       isLive: false,
       modelUsed: "offline-clinical-preview",
+      errorCode: "not_configured",
       fallbackReason: "AI vision service is not configured on the server.",
     };
   }
@@ -391,30 +549,38 @@ export async function analyzeMedicinePackageWithGemma(
   const validConfigured =
     configuredModel && looksLikeModelName(configuredModel) ? configuredModel : null;
 
-  // Ordered for optimal speed + crisp OCR accuracy from real-world benchmarks:
-  // 1. gemini-3.1-flash-lite (~1.7s, accurate edge-stamp OCR)
-  // 2. gemini-3.5-flash-lite (~1.6s, ultra-fast fallback)
-  // 3. gemini-4-hydrogen (~6.3s, frontier accuracy for rotated/blurry/incomplete extractions)
-  const modelPlan: Array<{ model: string; timeoutMs: number }> = [
+  // Ordered for speed first, then frontier deep-inspection on low-confidence/embossed/rotated blister cases:
+  // 1. gemini-3.1-flash-lite (~1.7s, high-resolution crisp edge-stamp OCR)
+  // 2. gemini-4-hydrogen (~6.3s, frontier escalation with optional contrast-enhanced auxiliary frame)
+  // 3. gemini-3.5-flash-lite (~1.6s, fast safety backup)
+  const modelPlan: Array<{ model: string; timeoutMs: number; useDualImage: boolean }> = [
     ...(validConfigured &&
-    validConfigured !== "gemma-4-26b-a4b-it" &&
     validConfigured !== "gemini-3.5-flash-lite" &&
-    validConfigured !== "gemini-3.1-flash-lite"
-      ? [{ model: validConfigured, timeoutMs: 12000 }]
+    validConfigured !== "gemini-3.1-flash-lite" &&
+    validConfigured !== "gemini-4-hydrogen"
+      ? [{ model: validConfigured, timeoutMs: 12000, useDualImage: true }]
       : []),
-    { model: "gemini-3.1-flash-lite", timeoutMs: 10000 },
-    { model: "gemini-3.5-flash-lite", timeoutMs: 10000 },
-    { model: "gemini-4-hydrogen", timeoutMs: 16000 },
+    { model: "gemini-3.1-flash-lite", timeoutMs: 10000, useDualImage: false },
+    { model: "gemini-4-hydrogen", timeoutMs: 18000, useDualImage: true },
+    { model: "gemini-3.5-flash-lite", timeoutMs: 10000, useDualImage: true },
   ];
 
   const cleanMime = normalizeMimeType(mimeType);
-  let bestPartial: { result: ScannedMedicineResult; modelUsed: string } | null = null;
-  let lastErrorMsg = "All live vision model attempts failed.";
+  let bestCandidate: {
+    result: ScannedMedicineResult;
+    modelUsed: string;
+    score: number;
+  } | null = null;
+  let lastClassified: ReturnType<typeof classifyVisionError> = {
+    isFatalForKey: false,
+    errorCode: "unavailable",
+    userMessage: "Live cloud OCR temporarily unavailable. Please verify label details manually.",
+  };
 
   for (const apiKey of apiKeys) {
     const ai = new GoogleGenAI({ apiKey });
 
-    for (const { model, timeoutMs } of modelPlan) {
+    for (const { model, timeoutMs, useDualImage } of modelPlan) {
       try {
         const timeoutPromise = new Promise<never>((_, reject) =>
           setTimeout(
@@ -424,17 +590,26 @@ export async function analyzeMedicinePackageWithGemma(
         );
 
         const isGemmaOpen = model.startsWith("gemma-");
+        const primaryPart = createPartFromBase64(
+          imageBase64,
+          cleanMime,
+          PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH
+        );
+
+        const contents: any[] = [EXTRACTION_PROMPT, primaryPart];
+        if (useDualImage && enhancedImageBase64) {
+          contents.push(
+            createPartFromBase64(
+              enhancedImageBase64,
+              "image/jpeg",
+              PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH
+            )
+          );
+        }
+
         const requestPromise = ai.models.generateContent({
           model,
-          contents: [
-            EXTRACTION_PROMPT,
-            {
-              inlineData: {
-                data: imageBase64,
-                mimeType: cleanMime,
-              },
-            },
-          ],
+          contents,
           config: isGemmaOpen
             ? {
                 temperature: 0.1,
@@ -458,32 +633,42 @@ export async function analyzeMedicinePackageWithGemma(
 
         const parsedRaw = JSON.parse(jsonText);
         const parsed = ScannedMedicineSchema.parse(parsedRaw);
+        const { result: normalized, needsEscalation } = postProcessScannedResult(parsed);
+        const candidateScore = scoreExtraction(normalized);
 
-        // If extraction is complete & confident, return immediately
-        if (isResultComplete(parsed)) {
+        if (!bestCandidate || candidateScore > bestCandidate.score) {
+          bestCandidate = {
+            result: normalized,
+            modelUsed: model,
+            score: candidateScore,
+          };
+        }
+
+        // Complete, verified & high confidence: return immediately without waiting for secondary models
+        if (!needsEscalation) {
           return {
-            result: parsed,
+            result: normalized,
             isLive: true,
             modelUsed: model,
           };
         }
-
-        // Save partial extraction and try escalating to frontier model (gemini-4-hydrogen)
-        if (!bestPartial) {
-          bestPartial = { result: parsed, modelUsed: model };
-        }
       } catch (err: any) {
-        lastErrorMsg = err?.message ? String(err.message).slice(0, 180) : "Model call error";
-        console.warn(`[AyuTrace OCR] Attempt with ${model} failed:`, lastErrorMsg);
+        const rawErr = err?.message ? String(err.message).slice(0, 260) : "Model call error";
+        lastClassified = classifyVisionError(rawErr);
+        console.warn(`[AyuTrace OCR] Attempt with ${model} failed:`, rawErr);
+
+        // Fail fast on 401/403 key/billing rejection instead of wasting calls across other models on the same broken key
+        if (lastClassified.isFatalForKey) {
+          break;
+        }
       }
     }
 
-    // If a live key produced at least a partial live extraction, return it instead of falling back to simulation
-    if (bestPartial) {
+    if (bestCandidate) {
       return {
-        result: bestPartial.result,
+        result: bestCandidate.result,
         isLive: true,
-        modelUsed: bestPartial.modelUsed,
+        modelUsed: bestCandidate.modelUsed,
       };
     }
   }
@@ -494,10 +679,11 @@ export async function analyzeMedicinePackageWithGemma(
     result: {
       ...fallback,
       rawConfidence: "low",
-      uncertaintyWarnings: "Live cloud OCR temporarily unavailable. Showing offline preview — verify label manually.",
+      uncertaintyWarnings: `${lastClassified.userMessage} Showing offline preview — verify label manually.`,
     },
     isLive: false,
     modelUsed: "offline-clinical-preview",
-    fallbackReason: "Live cloud OCR temporarily unavailable. Please verify label details manually.",
+    errorCode: lastClassified.errorCode,
+    fallbackReason: lastClassified.userMessage,
   };
 }

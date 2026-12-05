@@ -52,6 +52,7 @@ const INITIAL_FORM_DATA = {
 
 interface ScanMeta {
   isLive: boolean;
+  errorCode?: string | null;
   notice?: string;
   fallbackReason?: string | null;
 }
@@ -72,6 +73,7 @@ export function ScannerWorkspace() {
   // Image state
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [enhancedPreview, setEnhancedPreview] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // Scanning status
@@ -134,12 +136,15 @@ export function ScannerWorkspace() {
     }
   };
 
-  // Compress and resize client-side to max 2048px / 92% JPEG for crisp small-foil OCR text
-  const optimizeImageForOCR = (file: File): Promise<string> => {
+  // Optimize primary photo (2400px / 94% JPEG) + generate contrast-enhanced copy for embossed/shiny foil recovery
+  const optimizeImageForOCR = (
+    file: File
+  ): Promise<{ primaryDataUrl: string; enhancedDataUrl: string | null }> => {
     return new Promise((resolve) => {
       if (file.type === "image/svg+xml") {
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
+        reader.onload = () =>
+          resolve({ primaryDataUrl: reader.result as string, enhancedDataUrl: null });
         reader.readAsDataURL(file);
         return;
       }
@@ -149,36 +154,46 @@ export function ScannerWorkspace() {
         const rawUrl = e.target?.result as string;
         const img = new Image();
         img.onload = () => {
-          const MAX_DIM = 2048;
-          let width = img.width;
-          let height = img.height;
-
-          if (width > MAX_DIM || height > MAX_DIM) {
-            if (width > height) {
-              height = Math.round((height * MAX_DIM) / width);
-              width = MAX_DIM;
-            } else {
-              width = Math.round((width * MAX_DIM) / height);
-              height = MAX_DIM;
+          const drawScaled = (
+            maxDim: number,
+            quality: number,
+            filter?: string
+          ): string | null => {
+            let width = img.width;
+            let height = img.height;
+            if (width > maxDim || height > maxDim) {
+              if (width > height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
             }
-          }
-
-          const canvas = document.createElement("canvas");
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return null;
+            if (filter && "filter" in ctx) {
+              ctx.filter = filter;
+            }
             ctx.drawImage(img, 0, 0, width, height);
-            const compressed = canvas.toDataURL("image/jpeg", 0.92);
-            resolve(compressed);
-          } else {
-            resolve(rawUrl);
-          }
+            return canvas.toDataURL("image/jpeg", quality);
+          };
+
+          const primaryDataUrl = drawScaled(2400, 0.94) || rawUrl;
+          const enhancedDataUrl = drawScaled(
+            1600,
+            0.88,
+            "grayscale(1) contrast(1.65) brightness(1.04)"
+          );
+          resolve({ primaryDataUrl, enhancedDataUrl });
         };
-        img.onerror = () => resolve(rawUrl);
+        img.onerror = () => resolve({ primaryDataUrl: rawUrl, enhancedDataUrl: null });
         img.src = rawUrl;
       };
-      reader.onerror = () => resolve("");
+      reader.onerror = () => resolve({ primaryDataUrl: "", enhancedDataUrl: null });
       reader.readAsDataURL(file);
     });
   };
@@ -196,6 +211,7 @@ export function ScannerWorkspace() {
     if (clearImage) {
       setImageFile(null);
       setImagePreview(null);
+      setEnhancedPreview(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
@@ -216,9 +232,10 @@ export function ScannerWorkspace() {
     setImageFile(file);
 
     try {
-      const optimizedDataUrl = await optimizeImageForOCR(file);
-      if (optimizedDataUrl) {
-        setImagePreview(optimizedDataUrl);
+      const { primaryDataUrl, enhancedDataUrl } = await optimizeImageForOCR(file);
+      if (primaryDataUrl) {
+        setImagePreview(primaryDataUrl);
+        setEnhancedPreview(enhancedDataUrl);
       } else {
         setScanError("Could not read image preview. Please try another photo format (JPG or PNG).");
       }
@@ -226,6 +243,7 @@ export function ScannerWorkspace() {
       const reader = new FileReader();
       reader.onload = () => {
         setImagePreview(reader.result as string);
+        setEnhancedPreview(null);
       };
       reader.readAsDataURL(file);
     }
@@ -252,6 +270,7 @@ export function ScannerWorkspace() {
         signal: controller.signal,
         body: JSON.stringify({
           imageBase64: imagePreview,
+          enhancedImageBase64: enhancedPreview || undefined,
           imageName: imageFile?.name || "",
           mimeType: imagePreview.startsWith("data:image/jpeg")
             ? "image/jpeg"
@@ -269,6 +288,7 @@ export function ScannerWorkspace() {
       setExtractedData(data);
       setScanMeta({
         isLive: Boolean(result.isLive),
+        errorCode: result.errorCode || null,
         notice: result.notice,
         fallbackReason: result.fallbackReason || null,
       });
@@ -673,7 +693,11 @@ export function ScannerWorkspace() {
                   <div className="mt-2.5 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
                     <div>
-                      <strong className="font-bold">Live Cloud OCR Unavailable:</strong>{" "}
+                      <strong className="font-bold">
+                        {scanMeta.errorCode === "billing_required" || scanMeta.errorCode === "invalid_key"
+                          ? "Cloud Vision Billing / API Key Error:"
+                          : "Live Cloud OCR Unavailable:"}
+                      </strong>{" "}
                       {scanMeta.fallbackReason || "API key not configured."} Please enter or verify the
                       printed label text below before committing.
                     </div>
@@ -759,19 +783,33 @@ export function ScannerWorkspace() {
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="text-xs font-bold text-slate-800">
-                          Batch / Lot No. <span className="text-rose-500">*</span>
+                        <label className="text-xs font-bold text-slate-800 flex items-center justify-between gap-1">
+                          <span>
+                            Batch / Lot No. <span className="text-rose-500">*</span>
+                          </span>
+                          {scanMeta?.isLive && !formData.batchNumber.trim() && (
+                            <span className="text-[10px] font-semibold text-amber-700">Needs Review</span>
+                          )}
                         </label>
                         <Input
                           value={formData.batchNumber}
                           onChange={(e) => setFormData({ ...formData, batchNumber: e.target.value })}
                           placeholder="e.g. B240901"
                           required
-                          className="mt-1 font-mono font-bold text-xs bg-white border-teal-200"
+                          className={`mt-1 font-mono font-bold text-xs bg-white ${
+                            scanMeta?.isLive && !formData.batchNumber.trim()
+                              ? "border-amber-400 ring-1 ring-amber-300"
+                              : "border-teal-200"
+                          }`}
                         />
                       </div>
                       <div>
-                        <label className="text-xs font-bold text-slate-800">Printed Expiry</label>
+                        <label className="text-xs font-bold text-slate-800 flex items-center justify-between gap-1">
+                          <span>Printed Expiry</span>
+                          {scanMeta?.isLive && !formData.expiryDateText.trim() && (
+                            <span className="text-[10px] font-semibold text-amber-700">Needs Review</span>
+                          )}
+                        </label>
                         <Input
                           value={formData.expiryDateText}
                           onChange={(e) => {
@@ -784,7 +822,11 @@ export function ScannerWorkspace() {
                             });
                           }}
                           placeholder="e.g. 08/2026"
-                          className="mt-1 font-mono text-xs bg-white border-teal-200"
+                          className={`mt-1 font-mono text-xs bg-white ${
+                            scanMeta?.isLive && !formData.expiryDateText.trim()
+                              ? "border-amber-400 ring-1 ring-amber-300"
+                              : "border-teal-200"
+                          }`}
                         />
                         <p className="mt-0.5 text-[10px] text-slate-400">Raw text on box/foil</p>
                       </div>

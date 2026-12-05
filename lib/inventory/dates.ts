@@ -1,4 +1,4 @@
-import { differenceInCalendarDays, parseISO, isValid, format, lastDayOfMonth } from "date-fns";
+import { differenceInCalendarDays, parseISO, isValid, format, lastDayOfMonth, addMonths } from "date-fns";
 
 export interface MedicineExpiryEvaluation {
   daysRemaining: number | null;
@@ -255,59 +255,89 @@ export function parseMedicineExpiryDate(
   rawText: string | null | undefined
 ): { isoDate: string | null; precision: "day_month_year" | "month_year" | "unknown" } {
   if (!rawText) return { isoDate: null, precision: "unknown" };
-  const cleaned = rawText.trim().toUpperCase().replace(/^(EXP|EXP\.|EXPIRY|EXPIRES|USE BEFORE|USE BY)[:\s]*/i, "");
+  const cleaned = rawText
+    .trim()
+    .toUpperCase()
+    .replace(/^(EXPIRY\s*DATE|USE\s*BEFORE|USE\s*BY|BEST\s*BEFORE|EXPIRY|EXPIRES|EXP|MFG\s*DATE|MFD|MFG|DOM)[:.\s-]*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
-  // 1. Exact DD/MM/YYYY or DD-MM-YYYY
+  if (!cleaned) return { isoDate: null, precision: "unknown" };
+
+  const makeLastDayOfMonth = (yearNum: number, monthNum: number) => {
+    if (monthNum < 1 || monthNum > 12 || yearNum < 1990 || yearNum > 2100) return null;
+    const firstDay = new Date(yearNum, monthNum - 1, 1);
+    const lastDay = lastDayOfMonth(firstDay);
+    lastDay.setHours(23, 59, 59, 999);
+    return lastDay.toISOString();
+  };
+
+  // 1. Exact DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
   const ddmmyyyy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
   if (ddmmyyyy) {
     const [, day, month, year] = ddmmyyyy;
-    const date = new Date(Number(year), Number(month) - 1, Number(day), 23, 59, 59);
-    if (isValid(date)) {
-      return { isoDate: date.toISOString(), precision: "day_month_year" };
+    const dNum = Number(day);
+    const mNum = Number(month);
+    const yNum = Number(year);
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      const date = new Date(yNum, mNum - 1, dNum, 23, 59, 59);
+      if (isValid(date) && date.getMonth() === mNum - 1) {
+        return { isoDate: date.toISOString(), precision: "day_month_year" };
+      }
     }
   }
 
-  // 2. Exact YYYY-MM-DD (ISO)
+  // 2. Exact YYYY-MM-DD (ISO) or YYYY/MM/DD
   const iso = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
   if (iso) {
     const [, year, month, day] = iso;
-    const date = new Date(Number(year), Number(month) - 1, Number(day), 23, 59, 59);
-    if (isValid(date)) {
-      return { isoDate: date.toISOString(), precision: "day_month_year" };
+    const dNum = Number(day);
+    const mNum = Number(month);
+    const yNum = Number(year);
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      const date = new Date(yNum, mNum - 1, dNum, 23, 59, 59);
+      if (isValid(date) && date.getMonth() === mNum - 1) {
+        return { isoDate: date.toISOString(), precision: "day_month_year" };
+      }
     }
   }
 
-  // 3. MM/YYYY or MM-YYYY (Standard Indian / International Drug Pack format)
-  // Deemed to expire on the LAST DAY of the stated month.
+  // 3. Exact DD/MM/YY or DD-MM-YY or DD.MM.YY
+  const ddmmyy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})$/);
+  if (ddmmyy) {
+    const [, day, month, yy] = ddmmyy;
+    const dNum = Number(day);
+    const mNum = Number(month);
+    const yNum = 2000 + Number(yy);
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      const date = new Date(yNum, mNum - 1, dNum, 23, 59, 59);
+      if (isValid(date) && date.getMonth() === mNum - 1) {
+        return { isoDate: date.toISOString(), precision: "day_month_year" };
+      }
+    }
+  }
+
+  // 4. MM/YYYY or MM-YYYY or MM.YYYY
   const mmyyyy = cleaned.match(/^(\d{1,2})[-/.](\d{4})$/);
   if (mmyyyy) {
-    const [, month, year] = mmyyyy;
-    const monthNum = Number(month);
-    const yearNum = Number(year);
-    if (monthNum >= 1 && monthNum <= 12) {
-      // Create first day of month, then get last day
-      const firstDay = new Date(yearNum, monthNum - 1, 1);
-      const lastDay = lastDayOfMonth(firstDay);
-      lastDay.setHours(23, 59, 59, 999);
-      return { isoDate: lastDay.toISOString(), precision: "month_year" };
-    }
+    const isoMonth = makeLastDayOfMonth(Number(mmyyyy[2]), Number(mmyyyy[1]));
+    if (isoMonth) return { isoDate: isoMonth, precision: "month_year" };
   }
 
-  // 4. MM/YY or MM-YY (e.g. "08/26" for August 2026)
+  // 5. YYYY/MM or YYYY-MM or YYYY.MM
+  const yyyymm = cleaned.match(/^(\d{4})[-/.](\d{1,2})$/);
+  if (yyyymm) {
+    const isoMonth = makeLastDayOfMonth(Number(yyyymm[1]), Number(yyyymm[2]));
+    if (isoMonth) return { isoDate: isoMonth, precision: "month_year" };
+  }
+
+  // 6. MM/YY or MM-YY or MM.YY (e.g. "08/26", "12.20")
   const mmyy = cleaned.match(/^(\d{1,2})[-/.](\d{2})$/);
   if (mmyy) {
-    const [, month, yy] = mmyy;
-    const monthNum = Number(month);
-    const yearNum = 2000 + Number(yy);
-    if (monthNum >= 1 && monthNum <= 12) {
-      const firstDay = new Date(yearNum, monthNum - 1, 1);
-      const lastDay = lastDayOfMonth(firstDay);
-      lastDay.setHours(23, 59, 59, 999);
-      return { isoDate: lastDay.toISOString(), precision: "month_year" };
-    }
+    const isoMonth = makeLastDayOfMonth(2000 + Number(mmyy[2]), Number(mmyy[1]));
+    if (isoMonth) return { isoDate: isoMonth, precision: "month_year" };
   }
 
-  // 5. MMM YYYY (e.g. "AUG 2026", "OCTOBER 2027")
   const monthNames: Record<string, number> = {
     JAN: 1, JANU: 1, JANUARY: 1,
     FEB: 2, FEBR: 2, FEBRUARY: 2,
@@ -323,17 +353,31 @@ export function parseMedicineExpiryDate(
     DEC: 12, DECE: 12, DECEMBER: 12,
   };
 
-  const mmmYyyy = cleaned.match(/^([A-Z]{3,9})[\s,/-]+(\d{2,4})$/);
+  // 7. DD MMM YYYY or DD-MMM-YY (e.g. "15 AUG 2026", "15-AUG-26")
+  const ddMmmYyyy = cleaned.match(/^(\d{1,2})[\s,./-]+([A-Z]{3,9})[\s,./-]+(\d{2,4})$/);
+  if (ddMmmYyyy) {
+    const dayNum = Number(ddMmmYyyy[1]);
+    const monthNum = monthNames[ddMmmYyyy[2].slice(0, 3)];
+    let yearNum = Number(ddMmmYyyy[3]);
+    if (yearNum < 100) yearNum += 2000;
+    if (monthNum && dayNum >= 1 && dayNum <= 31) {
+      const date = new Date(yearNum, monthNum - 1, dayNum, 23, 59, 59);
+      if (isValid(date) && date.getMonth() === monthNum - 1) {
+        return { isoDate: date.toISOString(), precision: "day_month_year" };
+      }
+    }
+  }
+
+  // 8. MMM YYYY / MMM.YYYY / MMM-YY (e.g. "AUG 2026", "DEC.2026", "MAR-28")
+  const mmmYyyy = cleaned.match(/^([A-Z]{3,9})[\s,./-]+(\d{2,4})$/);
   if (mmmYyyy) {
     const [, mStr, yStr] = mmmYyyy;
     const monthNum = monthNames[mStr.slice(0, 3)];
     let yearNum = Number(yStr);
     if (yearNum < 100) yearNum += 2000;
-    if (monthNum && yearNum >= 2000 && yearNum <= 2100) {
-      const firstDay = new Date(yearNum, monthNum - 1, 1);
-      const lastDay = lastDayOfMonth(firstDay);
-      lastDay.setHours(23, 59, 59, 999);
-      return { isoDate: lastDay.toISOString(), precision: "month_year" };
+    if (monthNum) {
+      const isoMonth = makeLastDayOfMonth(yearNum, monthNum);
+      if (isoMonth) return { isoDate: isoMonth, precision: "month_year" };
     }
   }
 
@@ -344,4 +388,39 @@ export function parseMedicineExpiryDate(
   }
 
   return { isoDate: null, precision: "unknown" };
+}
+
+/**
+ * Compute expiry text (MM/YYYY) from a printed manufacturing date + printed shelf life months
+ * (e.g., "MFG 04/2025" + "Best before 24 months" -> "04/2027").
+ */
+export function computeExpiryFromMfgAndMonths(
+  mfgText: string | null | undefined,
+  shelfLifeMonths: number | null | undefined
+): string | null {
+  if (!mfgText || !shelfLifeMonths || shelfLifeMonths <= 0 || shelfLifeMonths > 120) {
+    return null;
+  }
+  const parsed = parseMedicineExpiryDate(mfgText);
+  if (!parsed.isoDate) return null;
+  const mfgDate = parseISO(parsed.isoDate);
+  if (!isValid(mfgDate)) return null;
+  const expDate = addMonths(mfgDate, Math.round(shelfLifeMonths));
+  const mm = String(expDate.getMonth() + 1).padStart(2, "0");
+  const yyyy = String(expDate.getFullYear());
+  return `${mm}/${yyyy}`;
+}
+
+/**
+ * Validate that expiry date is strictly later than manufacturing date when both are present.
+ */
+export function isChronologicallyValidDates(
+  mfgText: string | null | undefined,
+  expText: string | null | undefined
+): boolean {
+  if (!mfgText || !expText) return true;
+  const parsedMfg = parseMedicineExpiryDate(mfgText);
+  const parsedExp = parseMedicineExpiryDate(expText);
+  if (!parsedMfg.isoDate || !parsedExp.isoDate) return true;
+  return new Date(parsedExp.isoDate).getTime() > new Date(parsedMfg.isoDate).getTime();
 }
